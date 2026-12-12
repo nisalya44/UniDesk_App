@@ -1,0 +1,6 @@
+{
+  "name": "unidesk-desktop",
+  "productName": "UniDesk",
+  "version": "2.0.1",
+  "main": "main.cjs"
+}

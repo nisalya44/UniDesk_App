@@ -1,0 +1,1583 @@
+import { createBackup, readBackup } from './backup.js';
+// v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
+import { readPdfDocument } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
+import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
+import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads } from './exam-rules.js';
+import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
+import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
+(() => {
+  'use strict';
+  const STORAGE_KEY = 'unidesk.workspace.v1';
+  const $ = (selector, root=document) => root.querySelector(selector);
+  const $$ = (selector, root=document) => [...root.querySelectorAll(selector)];
+  const uid = () => (globalThis.crypto?.randomUUID?.() || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  const esc = (v='') => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const todayISO = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+  const years = ['First Year','Second Year','Third Year','Fourth Year'];
+  const yearColors = ['#7d98ff','#55c8cb','#a78cff','#e8ad70'];
+  const seedModules = [
+    ['Computer Organization and Architecture','',1,1,'#7d98ff','▣'],
+    ['Ethical Conduct of Learners','ISC 1071',1,1,'#e6a86b','✧'],
+    ['Intensive English (FOT)','',1,1,'#64c9c2','Aa'],
+    ['Intensive Maths (FOT)','',1,1,'#a18af0','∑'],
+    ['Mathematics 01','ISC 1013',1,1,'#8b9dff','∑'],
+    ['Physics for Technology','ISC 1033',1,1,'#59c5d2','⚛'],
+    ['Programming','IIC 1053',1,1,'#75a0ff','</>'],
+    ['Software Engineering','IIC 1042',1,1,'#a88bff','⌘'],
+    ['Statistics','ISC 1022',1,1,'#e3ad72','▥'],
+    ['Object Oriented Analysis and De...','IC1113',1,2,'#a78cff','◈'],
+    ['Database Systems','IIC1123',1,2,'#59c9c0','▤'],
+    ['Object Oriented Programming','IIC1153',1,2,'#7b9aff','{}'],
+    ['Mathematics II','ISC1092',1,2,'#a18af0','∑'],
+    ['Statistical Methods','ISC1102',1,2,'#e3ad72','▥'],
+    ['Personality Development','ISC1131',1,2,'#63caa5','✦'],
+    ['Communication Skills II (English)','ISC1142',1,2,'#74a6d9','Aa']
+  ].map(([name,code,year,semester,color,icon])=>({id:uid(),name,code,year,semester,color,icon,description:'',archived:false,createdAt:new Date().toISOString()}));
+  const initialState = () => ({version:1,profile:{name:'Nisalya',degree:'BICT',university:'University of Sri Jayewardenepura',faculty:'Faculty of Technology'},modules:seedModules,assignments:[],notes:[],files:[],events:[],exams:[],sessions:[],countdowns:[],lessons:[],studyTasks:[],focusLog:[],studyGoals:{daily:60,weekly:300,monthly:1200},examTimetable:null,alarms:[],alertLog:[],settings:{theme:'dark',weekStartsMonday:true,gradeScale:{}}});
+  function loadState(){try{const raw=localStorage.getItem(STORAGE_KEY);if(!raw)return initialState();const parsed=JSON.parse(raw);return {...initialState(),...parsed,profile:{...initialState().profile,...parsed.profile},settings:{...initialState().settings,...parsed.settings,gradeScale:{...(parsed.settings?.gradeScale||{})}}};}catch(e){console.warn('Could not read UniDesk data',e);return initialState();}}
+  let state=loadState();
+  let examTab = 'Results';   // v8: open tab of the Exams page ('Results' | 'Timetable'); saved with the workspace view
+  let page='overview', currentModuleId=null, moduleTab='Overview', assignmentFilter='All', noteQuery='', fileFilter='All', selectedMonth=new Date(), selectedCalendarDate=todayISO(), sidebarOpen=false;
+  let openedYears=new Set(['1']), openedSemesters=new Set(['1-1','1-2']);
+  const save=()=>{try{if(!cloudUser)localStorage.setItem(STORAGE_KEY,JSON.stringify(state));window.parent.postMessage({type:'unidesk-save',data:state},location.origin);}catch(e){toast('Browser storage is full. Export your data or remove some large records.','error');}};
+  const fmtDate=(date,options={day:'numeric',month:'short',year:'numeric'})=>date?new Date(`${date}T00:00:00`).toLocaleDateString('en-US',options):'—';
+  const moduleById=id=>state.modules.find(m=>m.id===id);
+  const moduleName=id=>moduleById(id)?.name||'Unassigned module';
+  const activeModules=()=>state.modules.filter(m=>!m.archived);
+  const pendingAssignments=()=>state.assignments.filter(a=>!['Completed','Submitted'].includes(a.status));
+  const isOverdue=a=>a.dueDate && a.dueDate<todayISO() && !['Completed','Submitted'].includes(a.status);
+  const calculateGPA=()=>{const scale=state.settings.gradeScale||{};const usable=state.exams.filter(e=>e.status==='Released'&&e.grade&&Number(e.credits)>0&&Object.prototype.hasOwnProperty.call(scale,e.grade.trim()));const credits=usable.reduce((n,e)=>n+Number(e.credits),0);return credits?{value:usable.reduce((n,e)=>n+Number(scale[e.grade.trim()])*Number(e.credits),0)/credits,credits,count:usable.length}:null;};
+  const initials=s=>(s||'N').split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase();
+  const statusClass=s=>s==='Completed'||s==='Submitted'?'green':s==='In Progress'?'orange':s==='Overdue'?'red':'gray';
+  const iconSvg=(symbol)=>`<span aria-hidden="true">${esc(symbol||'◈')}</span>`;
+  const yearPath=(year,semester)=>`${years[year-1]} / Semester ${semester}`;
+
+  function toast(message,type='success'){const el=document.createElement('div');el.className=`toast ${type==='error'?'error':''}`;el.textContent=message;$('#toastRegion').append(el);setTimeout(()=>el.remove(),3200);}
+  function openSidebar(){sidebarOpen=true;$('#sidebar').classList.add('mobile-open');$('#sidebarBackdrop').classList.add('show');}
+  function closeSidebar(){sidebarOpen=false;$('#sidebar').classList.remove('mobile-open');$('#sidebarBackdrop').classList.remove('show');}
+  function setPage(next){freshNav=true;page=next;currentModuleId=null;render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
+  function navigateModule(id){freshNav=true;currentModuleId=id;moduleTab='Overview';page='module';render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
+  function navigateSemester(year,semester){page=`semester-${year}-${semester}`;currentModuleId=null;render();closeSidebar();}
+  function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders'})[page]||'Overview';}
+  function renderTree(){const root=$('#academicTree');root.innerHTML=years.map((year,i)=>{const y=i+1,mods=activeModules().filter(m=>m.year===y),isOpen=openedYears.has(String(y));return `<div class="year-node"><button class="year-toggle ${isOpen?'open':''}" data-year-toggle="${y}" data-tip="${year} · ${mods.length} module${mods.length===1?'':'s'}"><span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span><span class="year-dot" style="--year-color:${yearColors[i]}"></span><span>${year}</span><span class="year-count">${mods.length}</span></button><div class="semester-list ${isOpen?'open':''}">${[1,2].map(s=>{const key=`${y}-${s}`,sm=mods.filter(m=>m.semester===s),semOpen=openedSemesters.has(key);return `<div><button class="semester-toggle" data-sem-toggle="${key}"><span>◦</span> Semester ${s}<span class="year-count">${sm.length}</span><span class="sem-arrow">${semOpen?'⌄':'›'}</span></button><div class="module-links ${semOpen?'open':''}">${sm.map(m=>`<button class="module-link ${page==='module'&&currentModuleId===m.id?'active':''}" data-open-module="${m.id}" title="${esc(m.name)}">${esc(m.name)}<span class="module-mini-code">${esc(m.code||'MODULE CODE NEEDED')}</span></button>`).join('')||`<button class="module-link" data-add-module="${y}-${s}">＋ Add module</button>`}</div></div>`}).join('')}</div></div>`}).join('');}
+  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
+  function renderHeading(eyebrow,title,subtitle,actions=''){return `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;}
+  function moduleCard(m,full=false){const tint=`${m.color}22`;return `<article class="${full?'module-list-card':'module-card'}" data-open-module="${m.id}" tabindex="0" role="button" style="--module-color:${m.color};--module-tint:${tint}"><div class="module-card-top"><span class="module-symbol">${iconSvg(m.icon)}</span><span class="more-dot">↗</span></div><h3>${esc(m.name)}</h3><p>${esc(m.code||'Module code not added')}</p>${full?`<div class="module-tags"><span class="tag">${yearPath(m.year,m.semester)}</span><span class="tag">Personal workspace</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-module="${m.id}" onclick="event.stopPropagation()">Edit details</button></div>`:`<div class="module-card-foot"><span>Year ${m.year} · Sem ${m.semester}</span><span>Open ↗</span></div>`}</article>`;}
+  function emptyState(title,copy,button=''){return `<div class="empty-state"><div class="empty-symbol">✧</div><strong>${title}</strong><p>${copy}</p>${button}</div>`;}
+  function renderOverview(){
+    const pf=getPf();const modules=activeModules(),pending=pendingAssignments(),today=todayISO();
+    const overdue=pending.filter(isOverdue).length;
+    const dueList=pending.filter(a=>a.dueDate).sort((a,b)=>a.dueDate.localeCompare(b.dueDate));
+    const due=dueList.slice(0,4),nextDue=dueList.find(a=>a.dueDate>=today);
+    const exams=state.exams.filter(e=>e.date&&e.date>=today).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,3);
+    const studies=state.sessions.filter(s=>s.type==='Study'),doneS=studies.filter(s=>s.completed).length,pct=studies.length?Math.round(doneS/studies.length*100):0;
+    const recentFiles=[...state.files].sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||'')).slice(0,4);
+    const items=taskItems(),dueToday=items.filter(t=>t.date===today&&!t.done).length;
+    const week=weekDates(),maxW=Math.max(1,...week.map(d=>studies.filter(s=>s.date===d).length));
+    const chartMax=Math.max(1,...week.map(d=>studies.filter(s=>s.date===d).length));
+    const bars=week.map((d,i)=>{const all=studies.filter(s=>s.date===d),dn=all.filter(s=>s.completed).length;return `<div class="bar-col ${d===today?'today':''}"><div class="bar-stack"><div class="bar-fill plan" style="height:${all.length?Math.max(6,all.length/chartMax*100):0}%;--i:${i}"></div><div class="bar-fill done" style="height:${dn?Math.max(6,dn/chartMax*100):0}%;--i:${i}"></div>${all.length?`<em>${all.length}</em>`:''}</div><span>${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]}</span></div>`;}).join('');
+    const yearSegs=years.map((y,i)=>({v:modules.filter(m=>m.year===i+1).length,c:yearColors[i]}));
+    const chip=(m)=>`<button class="tick-chip" data-open-module="${m.id}" style="--c:${m.color}"><span class="tick-ico">${esc(m.icon||'◈')}</span><span class="tick-txt"><strong>${esc(m.name)}</strong><small>${esc(m.code||'Year '+m.year+' · Sem '+m.semester)}</small></span></button>`;
+    const tick=modules.map(chip).join('');
+    const kpis=[['module','Active modules',modules.length,'Across your academic years','#7d98ff'],['assignments','Pending assignments',pending.length,overdue?`<span class="neg">${overdue} overdue</span>`:'Keep your momentum going','#f3b66b'],['planner','Study sessions',studies.length,`${doneS} marked as completed`,'#4fd0c0'],['files','Academic files',state.files.length,'Stored in your workspace','#b095ff']];
+    const sats=(arr,r,rev)=>arr.map((g,i)=>`<div class="sat-arm" style="--a:${Math.round(360/arr.length*i+ (rev?40:0))}deg"><span class="sat ${rev?'rev':''}" style="--c:${g[1]}">${g[0]}</span></div>`).join('');
+    const wk=week.map((d,i)=>{const n=items.filter(t=>t.date===d).length,dt=new Date(d+'T00:00:00');return `<button class="wk-day spot ${d===today?'today':''}" data-week-day="${d}" style="--i:${i}"><small>${dt.toLocaleDateString('en-US',{weekday:'short'}).toUpperCase()}</small><strong>${dt.getDate()}</strong><span class="wk-n">${n?`${n} item${n>1?'s':''}`:'Free'}</span><i class="wk-dots">${[...new Set(items.filter(t=>t.date===d).map(t=>t.kind))].slice(0,3).map(k=>`<b style="background:${KIND[k].c}"></b>`).join('')}</i></button>`;}).join('');
+    return `
+    <section class="hero reveal" style="--i:0">
+      <canvas class="hero-fx" id="heroFx"></canvas>
+      <div class="hero-blob b1"></div><div class="hero-blob b2"></div><div class="hero-blob b3"></div><div class="hero-grid"></div>
+      <div class="hero-copy">
+        <div class="hero-eyebrow"><i class="pulse-dot"></i>YOUR ACADEMIC COMMAND CENTER</div>
+        <h1 class="hero-title"><span class="hero-hello">${greeting()},</span><br><span class="grad-text">${esc(state.profile.name||'there')}</span><span class="spark">✦</span></h1>
+        <p class="hero-type"><span id="typeText">Make every study session count.</span><b class="caret"></b></p>
+        <div class="hero-chips"><span class="hero-chip">🎓 ${esc(state.profile.degree||'Degree')}</span><span class="hero-chip">◈ ${esc(state.profile.faculty||'Faculty')}</span><span class="hero-chip live"><i class="pulse-dot"></i>${dueToday?`${dueToday} due today`:'Nothing due today'}</span></div>
+        <div class="hero-cta"><button class="button button-primary hero-btn" data-quick-add>${svgi('plus',18)} Quick add</button><button class="button button-glass hero-btn" data-page="planner">${svgi('planner',18)} Plan a study session</button></div>
+      </div>
+      <div class="hero-visual"><div class="hero-orbit">
+        <div class="ring r1">${sats([['∑','#8fa8ff'],['</>','#6fe3e0'],['⚛','#c79bff']],0,false)}</div>
+        <div class="ring r2 reverse">${sats([['Aa','#ffc98a'],['∫','#8fe3b0']],0,true)}</div>
+        <div class="ring r3"></div>
+        <div class="core ${state.settings.emblem?'has-img':''}" data-emblem-upload title="Click to use your own image here" role="button" tabindex="0"><i class="wave w1"></i><i class="wave w2"></i>${state.settings.emblem?`<img src="${esc(state.settings.emblem)}" alt="">`:'<span>U</span>'}</div>
+        <div class="float-card f1"><small>TODAY</small><strong>${new Date().getDate()}</strong><span>${new Date().toLocaleDateString('en-US',{weekday:'long'})}</span></div>
+      </div><div class="float-card f2">${heroNextHtml()}</div></div>
+    </section>
+    ${modules.length&&pf.ticker?`<div class="ticker reveal" style="--i:1" aria-label="Your modules"><div class="ticker-track">${tick}${tick}</div></div>`:''}
+    <div class="kpi-grid">${kpis.map(([ic,l,v,foot,c],i)=>`<div class="kpi spot reveal" style="--c:${c};--i:${i+2}"><div class="kpi-top"><span>${l.toUpperCase()}</span><span class="kpi-ico">${svgi(ic,22)}</span></div><div class="kpi-val" data-count="${v}">${v}</div><div class="kpi-foot">${foot}</div><i class="kpi-line"></i></div>`).join('')}</div>
+    ${pf.weekStrip?`<section class="panel spot reveal" style="--i:6"><div class="panel-head"><div><div class="panel-title">Your week ahead</div><div class="panel-subtitle">Tasks, exams and classes for the next seven days of this week</div></div><button class="text-link" data-page="calendar">Open calendar ↗</button></div><div class="week-strip">${wk}</div></section>`:''}
+    ${renderCountdownPanel()}
+    <div class="dashboard-grid" style="margin-top:16px">
+      <section class="panel spot reveal" style="--i:7"><div class="panel-head"><div><div class="panel-title">Academic workspace</div><div class="panel-subtitle">Your module library at a glance</div></div><button class="text-link" data-page="semester-1-1">Explore modules ↗</button></div>
+        <div class="progress-area"><div class="donut-wrap big">${donutSvg(yearSegs,Math.max(1,modules.length),190,20)}<div class="donut-mid"><strong data-count="${modules.length}">${modules.length}</strong><small>MODULES</small></div></div>
+        <div class="progress-legend">${years.map((y,i)=>`<div class="legend-row"><span class="legend-label"><i class="legend-dot" style="background:${yearColors[i]}"></i>${y}</span><strong>${yearSegs[i].v}</strong></div>`).join('')}</div></div></section>
+      <section class="panel spot reveal" style="--i:8"><div class="panel-head"><div><div class="panel-title">Study activity</div><div class="panel-subtitle">Study sessions this week</div></div><span class="tag">This week</span></div>
+        <div class="bar-chart2">${bars}</div><div class="chart-legend"><span><i></i>Completed sessions</span><span><i class="plan"></i>Planned</span></div></section>
+    </div>
+    <div class="two-panels">
+      <section class="panel spot reveal" style="--i:9"><div class="panel-head"><div><div class="panel-title">Upcoming deadlines</div><div class="panel-subtitle">Keep an eye on what is coming up</div></div><button class="text-link" data-page="assignments">View all ↗</button></div>${due.length?`<div class="stack-list">${due.map(a=>`<div class="list-row"><div class="list-icon">${svgi('assignments',18)}</div><div class="list-main"><strong>${esc(a.title)}</strong><small>${esc(moduleName(a.moduleId))}</small></div><div class="list-trailing">${isOverdue(a)?'<span class="neg">Overdue · </span>':''}${fmtDate(a.dueDate,{day:'numeric',month:'short'})}</div></div>`).join('')}</div>`:emptyState('No upcoming deadlines','Your assignment deadlines will appear here once you add them.',`<button class="button button-secondary" data-add="assignment">＋ Add assignment</button>`)}</section>
+      <section class="panel spot reveal" style="--i:10"><div class="panel-head"><div><div class="panel-title">Upcoming examinations</div><div class="panel-subtitle">Your next assessment dates</div></div><button class="text-link" data-page="exams">View all ↗</button></div>${exams.length?`<div class="stack-list">${exams.map(e=>`<div class="list-row"><div class="list-icon" style="color:var(--warn);background:#d9a96d18">${svgi('exams',18)}</div><div class="list-main"><strong>${esc(e.name)}</strong><small>${esc(moduleName(e.moduleId))}</small></div><div class="list-trailing">${fmtDate(e.date,{day:'numeric',month:'short'})}</div></div>`).join('')}</div>`:emptyState('No exams scheduled','Add an exam when your assessment timetable is available.',`<button class="button button-secondary" data-add="exam">＋ Add exam</button>`)}</section>
+    </div>
+    <section class="section-block reveal" style="--i:11"><div class="section-heading"><div><h2>Your modules</h2><p>Jump back into your learning spaces.</p></div><button class="text-link" data-page="semester-1-1">All modules ↗</button></div><div class="quick-modules">${modules.slice(0,6).map(m=>moduleCard(m).replace('class="module-card"','class="module-card spot"')).join('')||emptyState('No modules yet','Add your first module to start organizing your academic work.',`<button class="button button-primary" data-add="module">＋ Add module</button>`)}</div></section>
+    <div class="two-panels section-block">
+      <section class="panel spot reveal" style="--i:12"><div class="panel-head"><div><div class="panel-title">Recently added files</div><div class="panel-subtitle">Your latest academic resources</div></div><button class="text-link" data-page="files">Open files ↗</button></div>${recentFiles.length?`<div class="stack-list">${recentFiles.map(f=>`<div class="list-row"><div class="list-icon">${fileExt(f.name)}</div><div class="list-main"><strong>${esc(f.name)}</strong><small>${esc(moduleName(f.moduleId))} · ${fmtDate((f.createdAt||'').slice(0,10))}</small></div></div>`).join('')}</div>`:emptyState('Your library is ready','Upload lecture slides, PDFs and useful resources here.',`<button class="button button-secondary" data-add="file">＋ Upload file</button>`)}</section>
+      <section class="panel spot reveal" style="--i:13"><div class="panel-head"><div><div class="panel-title">Study goals</div><div class="panel-subtitle">A simple view of your study-session progress</div></div><span class="tag">${pct}% complete</span></div><div class="goal"><div class="goal-top"><span>Completed study sessions</span><strong>${doneS} / ${studies.length}</strong></div><div class="goal-bar"><span style="--w:${pct}%"></span></div><p>Create study sessions in your planner and mark them complete to build your progress history.</p><button class="text-link" style="padding-left:0" data-page="planner">Open study planner ↗</button></div></section>
+    </div>`;}
+  function renderSemester(){const [,y,s]=page.split('-').map((v,i)=>i?Number(v):v);const mods=activeModules().filter(m=>m.year===y&&m.semester===s);const actions=`<button class="button button-secondary" data-add-module="${y}-${s}">＋ Add module</button>`;return `${renderHeading('ACADEMIC LIBRARY',`${years[y-1]} · Semester ${s}`,`${mods.length} module${mods.length===1?'':'s'} in this semester. Your dedicated spaces start here.`,actions)}${mods.length?`<div class="filter-row"><input class="filter-input" id="moduleFilter" placeholder="⌕  Find a module..."><span class="tag">${mods.length} modules</span><span class="tag">Personal workspace</span></div><div class="page-grid" id="moduleGrid">${mods.map(m=>moduleCard(m,true)).join('')}</div>`:`<div class="empty-card"><div><div class="empty-symbol">✦</div><h3>A fresh semester, ready for you</h3><p>No modules have been added to ${years[y-1]} · Semester ${s} yet. Add your modules when you're ready.</p><button class="button button-primary" data-add-module="${y}-${s}">＋ Add your first module</button></div></div>`}`;}
+  function renderModule(){const m=moduleById(currentModuleId);if(!m)return `<div class="empty-card"><div><h3>Module not found</h3><button class="button button-secondary" data-page="overview">Back to overview</button></div></div>`;const relatedAssignments=state.assignments.filter(a=>a.moduleId===m.id),relatedNotes=state.notes.filter(n=>n.moduleId===m.id),relatedFiles=state.files.filter(f=>f.moduleId===m.id),relatedSessions=state.sessions.filter(s=>s.moduleId===m.id);const tabs=['Overview','Lessons','Countdowns','Lecture Notes','Lecture Materials','Tutorials','Assignments','Practicals','Past Papers','Resources'];return `<div class="workspace-header"><div class="workspace-icon" style="color:${m.color};background:${m.color}20">${iconSvg(m.icon)}</div><div><div class="eyebrow" style="margin:0 0 4px">${yearPath(m.year,m.semester).toUpperCase()}</div><h1>${esc(m.name)}</h1><p>${esc(m.code||'Module code not added')} · ${esc(m.description||'Your dedicated module workspace')}</p></div><div class="workspace-actions"><button class="button button-secondary" data-edit-module="${m.id}">Edit module</button><button class="button button-primary" data-add="assignment" data-module-id="${m.id}">＋ Add task</button></div></div><div class="tabs">${tabs.map(t=>`<button class="tab-btn ${moduleTab===t?'active':''}" data-module-tab="${t}">${t}</button>`).join('')}</div><div class="tab-content">${renderModuleTab(m,relatedAssignments,relatedNotes,relatedFiles,relatedSessions)}</div>`;}
+  function renderModuleTab(m,as,ns,fs,ss){if(moduleTab==='Lessons'){lessonModule=m.id;lessonYear=String(m.year);lessonSemester=String(m.semester);return renderLessons();}if(moduleTab==='Countdowns')return renderModuleCountdowns(m);if(moduleTab==='Overview')return `<div class="workspace-overview-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Module overview</div><div class="panel-subtitle">A quick snapshot of this learning space</div></div><span class="status-pill">ACTIVE</span></div><div class="detail-grid"><div class="detail-tile"><small>ASSIGNMENTS</small><strong>${as.length}</strong></div><div class="detail-tile"><small>NOTES</small><strong>${ns.length}</strong></div><div class="detail-tile"><small>RESOURCES</small><strong>${fs.length}</strong></div></div><div style="margin-top:16px;color:var(--soft);font-size:13.4px;line-height:1.7">${esc(m.description||'Add a short description to remember what this module covers.')} </div><div class="section-heading" style="margin-top:19px"><div><h2 style="font-size:14.6px">Recent assignments</h2></div><button class="text-link" data-module-tab="Assignments">View all ↗</button></div>${as.length?`<div class="stack-list">${as.slice(0,4).map(a=>`<div class="list-row"><div class="list-icon">▤</div><div class="list-main"><strong>${esc(a.title)}</strong><small>${fmtDate(a.dueDate)} · ${esc(a.status)}</small></div><span class="status-pill ${statusClass(a.status)}">${esc(a.status)}</span></div>`).join('')}</div>`:emptyState('No assignments yet','Add module assignments to keep deadlines in one place.')}</section><section class="panel"><div class="panel-head"><div><div class="panel-title">Workspace shortcuts</div><div class="panel-subtitle">Add something to this module</div></div></div><div class="stack-list">${[['Lecture Notes','Create a topic note','Lecture Notes','▧'],['Lecture Materials','Upload slides or PDFs','Lecture Materials','▱'],['Tutorials','Add tutorial sheets','Tutorials','▤'],['Practicals','Track lab work','Practicals','⌘'],['Past Papers','Store exam papers','Past Papers','◎'],['Resources','Save a useful link','Resources','↗']].map(([t,d,tab,ic])=>`<button class="list-row" style="width:100%;border:0;background:none;text-align:left;color:inherit" data-module-tab="${tab}"><span class="list-icon">${ic}</span><span class="list-main"><strong>${t}</strong><small>${d}</small></span><span class="list-trailing">↗</span></button>`).join('')}</div></section></div>`;
+    if(moduleTab==='Lecture Notes')return renderModuleNotes(m,ns);
+    if(['Lecture Materials','Tutorials','Practicals','Past Papers','Resources'].includes(moduleTab))return renderModuleFiles(m,fs,moduleTab);
+    if(moduleTab==='Assignments')return `<div class="panel"><div class="panel-head"><div><div class="panel-title">${moduleTab}</div><div class="panel-subtitle">Tasks and deadlines for ${esc(m.name)}</div></div><button class="button button-primary" data-add="assignment" data-module-id="${m.id}">＋ Add assignment</button></div>${as.length?assignmentTable(as):emptyState('No assignments in this module','Create an assignment to begin tracking your work.',`<button class="button button-secondary" data-add="assignment" data-module-id="${m.id}">＋ Add assignment</button>`)}</div>`;
+    return emptyState('Workspace section','This section is ready for your academic materials.');}
+  function renderModuleNotes(m,ns){return `<div class="panel"><div class="panel-head"><div><div class="panel-title">Lecture notes</div><div class="panel-subtitle">Your ideas, summaries and revision notes</div></div><button class="button button-primary" data-add="note" data-module-id="${m.id}">＋ New note</button></div>${ns.length?`<div class="page-grid">${ns.map(n=>`<article class="module-list-card"><div class="panel-head"><span class="tag">${esc(n.topic||'General')}</span><button class="tiny-icon" data-edit-note="${n.id}">•••</button></div><h3>${esc(n.title)}</h3><p style="white-space:pre-wrap;max-height:65px;overflow:hidden">${esc(n.content||'No content yet')}</p><div class="module-tags"><span class="tag">${n.pinned?'✦ Pinned':'Note'}</span><span class="tag">${fmtDate((n.updatedAt||n.createdAt||'').slice(0,10))}</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-note="${n.id}">Open / edit</button></div></article>`).join('')}</div>`:emptyState('No notes yet','Create your first lecture or topic note.',`<button class="button button-secondary" data-add="note" data-module-id="${m.id}">＋ Create note</button>`)}</div>`;}
+  function renderModuleFiles(m,fs,category){const items=fs.filter(f=>f.category===category);const addButtons=category==='Resources'?`<button class="button button-secondary" data-add="resourceLink" data-module-id="${m.id}">＋ Add link</button><button class="button button-primary" data-upload-category="${category}" data-module-id="${m.id}">↑ Upload file</button>`:`<button class="button button-primary" data-upload-category="${category}" data-module-id="${m.id}">＋ Add file</button>`;return `<div class="panel"><div class="panel-head"><div><div class="panel-title">${category}</div><div class="panel-subtitle">Materials connected to ${esc(m.name)}</div></div><div style="display:flex;gap:7px">${addButtons}</div></div>${items.length?`<div class="file-grid">${items.map(f=>fileTile(f)).join('')}</div>`:emptyState(`No ${category.toLowerCase()} yet`,`Add materials here to keep this module organized.`,`<button class="button button-secondary" data-upload-category="${category}" data-module-id="${m.id}">＋ Add ${category==='Resources'?'resource':'file'}</button>`)}</div>`;}
+  function fileExt(name=''){const p=name.split('.');return (p.length>1?p.pop():'FILE').slice(0,4).toUpperCase();}
+  function fileTile(f){return `<div class="file-tile"><div class="file-type">${fileExt(f.name).slice(0,3)}</div><div style="min-width:0;flex:1"><strong title="${esc(f.name)}">${esc(f.name)}</strong><small>${esc(f.category||'Resource')} · ${esc(moduleName(f.moduleId))} · ${fmtBytes(f.size||0)}</small></div><button title="Preview / open" data-preview-file="${f.id}">◉</button><button title="Download" data-download-file="${f.id}">↓</button><button title="More" data-edit-file="${f.id}">•••</button></div>`;}
+  function fmtBytes(n){if(!n)return'0 KB';if(n<1024*1024)return`${Math.max(1,Math.round(n/1024))} KB`;return`${(n/1024/1024).toFixed(1)} MB`;}
+  function assignmentTable(items){return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Assignment</th><th>Module</th><th>Due date</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody>${items.map(a=>`<tr><td><strong>${esc(a.title)}</strong>${a.attachmentUrl?`<div style="font-size:11px;margin-top:2px"><a href="${esc(a.attachmentUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-ink)">Open attachment ↗</a></div>`:''}${a.description?`<div style="color:var(--soft);font-size:11px;margin-top:2px">${esc(a.description.slice(0,55))}</div>`:''}</td><td>${esc(moduleName(a.moduleId))}</td><td>${fmtDate(a.dueDate)}</td><td><span class="priority-dot ${a.priority==='High'?'high':a.priority==='Low'?'low':''}"></span>${esc(a.priority||'Medium')}</td><td><span class="status-pill ${isOverdue(a)?'red':statusClass(a.status)}">${isOverdue(a)?'Overdue':esc(a.status)}</span></td><td><div class="row-actions"><button title="Edit" data-edit-assignment="${a.id}">✎</button><button title="Delete" data-delete="assignment:${a.id}">×</button></div></td></tr>`).join('')}</tbody></table></div>`;}
+  function renderAssignments(){let items=[...state.assignments];if(assignmentFilter==='Pending')items=items.filter(a=>!['Completed','Submitted'].includes(a.status));else if(assignmentFilter==='In Progress')items=items.filter(a=>a.status==='In Progress');else if(assignmentFilter==='Completed')items=items.filter(a=>['Completed','Submitted'].includes(a.status));else if(assignmentFilter==='Overdue')items=items.filter(isOverdue);items.sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999'));return `${renderHeading('STAY ON TOP OF YOUR WORK','Assignments','Every task, milestone and due date — all in one place.',`<button class="button button-primary" data-add="assignment">＋ New assignment</button>`)}<div class="filter-row"><input id="assignmentSearch" class="filter-input" placeholder="⌕  Search assignments..."><select class="select-small" id="assignmentModuleFilter"><option value="">All modules</option>${activeModules().map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>${['All','Pending','In Progress','Completed','Overdue'].map(f=>`<button class="filter-chip ${assignmentFilter===f?'active':''}" data-assignment-filter="${f}">${f}</button>`).join('')}</div><div class="panel">${items.length?assignmentTable(items):emptyState('Nothing on this list','Assignments you add will appear here.','<button class="button button-secondary" data-add="assignment">＋ Add assignment</button>')}</div>`;}
+  function renderNotes(){const items=[...state.notes].filter(n=>`${n.title} ${n.content} ${n.topic}`.toLowerCase().includes(noteQuery.toLowerCase())).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(b.updatedAt||'').localeCompare(a.updatedAt||''));return `${renderHeading('YOUR KNOWLEDGE LIBRARY','My Notes','Capture explanations, formulas, lecture summaries and ideas.',`<button class="button button-primary" data-add="note">＋ New note</button>`)}<div class="filter-row"><input id="notesSearch" class="filter-input" value="${esc(noteQuery)}" placeholder="⌕  Search your notes..."><span class="tag">${state.notes.length} notes</span></div>${items.length?`<div class="page-grid">${items.map(n=>`<article class="module-list-card"><div class="panel-head"><span class="tag">${esc(n.topic||'General')}</span><button class="tiny-icon" data-edit-note="${n.id}">•••</button></div><h3>${esc(n.title)}</h3><p style="white-space:pre-wrap;max-height:70px;overflow:hidden">${esc(n.content||'No content yet')}</p><div class="module-tags"><span class="tag">${n.pinned?'✦ Pinned':'Note'}</span><span class="tag">${esc(moduleName(n.moduleId))}</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-note="${n.id}">Open / edit</button></div></article>`).join('')}</div>`:`<div class="empty-card"><div><div class="empty-symbol">▧</div><h3>${noteQuery?'No notes match your search':'Your notes space is ready'}</h3><p>Create notes and connect them to modules. Pin the ones you want to revisit.</p><button class="button button-primary" data-add="note">＋ Create your first note</button></div></div>`}`;}
+  function renderFiles(){const items=[...state.files].filter(f=>fileFilter==='All'||f.category===fileFilter).sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));return `${renderHeading('YOUR ACADEMIC LIBRARY','Resources & Files','One organized home for slides, PDFs, code, tutorials and useful links.',`<button class="button button-primary" data-add="file">＋ Upload files</button>`)}<div class="filter-row"><input id="filesSearch" class="filter-input" placeholder="⌕  Search files..."><select class="select-small" id="fileModuleFilter"><option value="">All modules</option>${activeModules().map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>${['All','Lecture Materials','Tutorials','Practicals','Past Papers','Resources'].map(f=>`<button class="filter-chip ${fileFilter===f?'active':''}" data-file-filter="${f}">${f}</button>`).join('')}</div><div class="panel"><div class="panel-head"><div><div class="panel-title">Your files</div><div class="panel-subtitle">${items.length} item${items.length===1?'':'s'} in this view · files are stored locally in this browser</div></div><span class="tag">${state.files.length} total</span></div>${items.length?`<div class="file-grid">${items.map(fileTile).join('')}</div>`:emptyState('No files here yet','Upload academic materials to start building your library.',`<button class="button button-secondary" data-add="file">＋ Upload a file</button>`)}</div>`;}
+  function renderTimetable(){const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];const starts=['08:00','09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00'];const weekStart=new Date();const dow=(weekStart.getDay()+6)%7;weekStart.setDate(weekStart.getDate()-dow);const dateFor=i=>{const d=new Date(weekStart);d.setDate(d.getDate()+i);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};return `${renderHeading('PLAN YOUR WEEK','Timetable','Keep lectures, labs and focused study sessions in a clear weekly view.',`<button class="button button-primary" data-add="event">＋ Add timetable item</button>`)}<div class="panel"><div class="panel-head"><div><div class="panel-title">This week</div><div class="panel-subtitle">${fmtDate(dateFor(0))} – ${fmtDate(dateFor(6))}</div></div><span class="tag">Local time</span></div><div class="week-grid"><div class="week-cell header">TIME</div>${days.map((d,i)=>`<div class="week-cell header">${d}<div style="font-weight:400;color:var(--soft)">${new Date(`${dateFor(i)}T00:00:00`).getDate()}</div></div>`).join('')}${starts.map(t=>`<div class="week-cell time">${t}</div>${days.map((d,i)=>{const list=state.events.filter(e=>e.date===dateFor(i)&&e.startTime?.slice(0,2)===t.slice(0,2));return `<div class="week-cell">${list.map(e=>`<div class="week-event" title="${esc(e.title)}" data-edit-event="${e.id}">${esc(e.title)}<br>${esc(e.startTime||'')}</div>`).join('')}</div>`}).join('')}`).join('')}</div></div><div class="panel" style="margin-top:13px"><div class="panel-head"><div><div class="panel-title">Upcoming timetable items</div><div class="panel-subtitle">Your scheduled classes and personal sessions</div></div></div>${state.events.length?`<div class="stack-list">${[...state.events].sort((a,b)=>(a.date+a.startTime).localeCompare(b.date+b.startTime)).map(e=>`<div class="list-row"><div class="list-icon">${e.type==='Lecture'?'▣':e.type==='Laboratory'?'⌘':'◷'}</div><div class="list-main"><strong>${esc(e.title)}</strong><small>${esc(moduleName(e.moduleId))} · ${fmtDate(e.date)} · ${esc(e.location||'Location not set')}</small></div><span class="list-trailing">${esc(e.startTime||'')} – ${esc(e.endTime||'')}</span><button class="tiny-icon" data-edit-event="${e.id}">✎</button></div>`).join('')}</div>`:emptyState('Your timetable is open','Add your lecture and practical times when you have them.',`<button class="button button-secondary" data-add="event">＋ Add timetable item</button>`)}</div>`;}
+  function allCalendarItems(){return [...state.events.map(e=>({date:e.date,title:e.title,type:e.type||'Event'})),...state.assignments.filter(a=>a.dueDate).map(a=>({date:a.dueDate,title:a.title,type:'Assignment'})),...state.exams.filter(e=>e.date).map(e=>({date:e.date,title:e.name,type:'Examination'})),...state.sessions.filter(s=>s.date).map(s=>({date:s.date,title:s.title||'Study session',type:'Study'})),...taskList().filter(t=>t.deadline&&!t.completed).map(t=>({date:t.deadline,title:t.title,type:'Study task'})),...state.countdowns.filter(c=>c.date).map(c=>({date:c.date,title:c.title,type:'Countdown'}))];}
+  function renderCalendar(){const y=selectedMonth.getFullYear(),mo=selectedMonth.getMonth(),first=new Date(y,mo,1),last=new Date(y,mo+1,0),offset=(first.getDay()+6)%7,days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];const items=allCalendarItems();const cells=[];for(let i=0;i<offset;i++)cells.push({date:new Date(y,mo,1-offset+i),muted:true});for(let d=1;d<=last.getDate();d++)cells.push({date:new Date(y,mo,d),muted:false});while(cells.length%7)cells.push({date:new Date(y,mo,last.getDate()+(cells.length-offset-last.getDate())+1),muted:true});const cellHtml=cells.map(c=>{const iso=`${c.date.getFullYear()}-${String(c.date.getMonth()+1).padStart(2,'0')}-${String(c.date.getDate()).padStart(2,'0')}`,has=items.some(e=>e.date===iso);return `<button class="calendar-day ${c.muted?'muted':''} ${iso===todayISO()?'today':''} ${iso===selectedCalendarDate?'selected':''}" data-calendar-date="${iso}">${c.date.getDate()}${has?'<i class="event-dot"></i>':''}</button>`}).join('');const selected=items.filter(e=>e.date===selectedCalendarDate);return `${renderHeading('DATES THAT MATTER','Calendar','See your deadlines, examinations, classes and study sessions together.',`<button class="button button-primary" data-add="event">＋ Add event</button>`)}<div class="calendar-layout"><section class="calendar-panel"><div class="panel-head"><button class="icon-btn" id="prevMonth">‹</button><div class="panel-title">${selectedMonth.toLocaleDateString('en-US',{month:'long',year:'numeric'})}</div><button class="icon-btn" id="nextMonth">›</button></div><div class="calendar-grid">${days.map(d=>`<div class="calendar-day-name">${d}</div>`).join('')}${cellHtml}</div></section><aside class="calendar-side"><section class="panel"><div class="panel-title">${fmtDate(selectedCalendarDate,{weekday:'long',day:'numeric',month:'long'})}</div><div class="panel-subtitle" style="margin-bottom:12px">Selected day</div>${selected.length?`<div class="stack-list">${selected.map(e=>`<div class="list-row"><div class="list-icon">${e.type==='Assignment'?'▤':e.type==='Examination'?'◎':e.type==='Study'?'◷':'▣'}</div><div class="list-main"><strong>${esc(e.title)}</strong><small>${esc(e.type)}</small></div></div>`).join('')}</div>`:emptyState('Nothing scheduled','There are no recorded items on this date.')}</section><section class="panel"><div class="panel-title">Calendar key</div><div class="stack-list" style="margin-top:9px">${[['Assignment','#e7af6b'],['Examination','#b194ff'],['Class / event','#6d9aff'],['Study session','#5ccbbd']].map(([t,c])=>`<div class="list-row"><span class="legend-dot" style="background:${c}"></span><span style="font-size:12.2px;color:var(--bright)">${t}</span></div>`).join('')}</div></section></aside></div>`;}
+  function renderExamResults(){const items=[...state.exams].sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999'));return `<div class="metrics-grid" style="grid-template-columns:repeat(3,1fr)"><div class="metric-card"><div class="metric-top">RECORDED EXAMS</div><div class="metric-value">${items.length}</div><div class="metric-foot">Examinations you have added</div></div><div class="metric-card"><div class="metric-top">RESULTS ENTERED</div><div class="metric-value">${items.filter(e=>e.status==='Released').length}</div><div class="metric-foot">Only saved results are counted</div></div><div class="metric-card"><div class="metric-top">WEIGHTED GPA</div><div class="metric-value">${calculateGPA()?.value.toFixed(2)||'—'}</div><div class="metric-foot">${calculateGPA()?`${calculateGPA().count} result records · ${calculateGPA().credits} credits`:'Configure grade points and credits first'}</div></div></div><div class="panel"><div class="panel-head"><div><div class="panel-title">Examination records</div><div class="panel-subtitle">No marks or grades are assumed.</div></div></div>${items.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Examination</th><th>Module</th><th>Date</th><th>Marks</th><th>Grade</th><th>Status</th><th></th></tr></thead><tbody>${items.map(e=>`<tr><td><strong>${esc(e.name)}</strong>${e.source==='timetable'?' <span class="tag ok">Timetable</span>':''}</td><td>${esc(moduleName(e.moduleId))}</td><td>${fmtDate(e.date)}${e.time?` · ${esc(e.time)}`:''}</td><td>${e.marks===undefined||e.marks===''?'—':esc(e.marks)}</td><td>${esc(e.grade||'—')}</td><td><span class="status-pill ${e.status==='Released'?'green':'gray'}">${esc(e.status||'Scheduled')}</span></td><td><div class="row-actions"><button data-edit-exam="${e.id}">✎</button><button data-delete="exam:${e.id}">×</button></div></td></tr>`).join('')}</tbody></table></div>`:emptyState('No exam records yet','Add an upcoming examination or enter results when they are released.',`<button class="button button-secondary" data-add="exam">＋ Add examination</button>`)}</div><p style="font-size:12.2px;color:var(--soft);margin-top:12px">GPA calculations are intentionally not enabled until you configure your university grading scale and the relevant module credits.</p>`;}
+  function renderPlanner(){return renderStudyPlanner();}
+
+
+  function bindPageActions(){
+    // PERFORMANCE FIX: navigation buttons ([data-page]) are handled by ONE delegated listener
+    // (see "Navigation click handler" near the end of this file). They used to be re-bound here
+    // on every render, and the sidebar buttons never get re-created, so the handlers stacked up:
+    // after N page switches one click ran N renders, which is what made the app slower and slower.
+    $$('[data-quick-add]').forEach(b=>b.onclick=openQuickAdd);
+    $$('[data-week-day]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.weekDay;selectedMonth=new Date(selectedCalendarDate+'T00:00:00');setPage('calendar');});
+    $$('[data-open-module]:not(#academicTree [data-open-module])').forEach(b=>{b.addEventListener('click',e=>{if(e.target.closest('[data-edit-module]'))return;navigateModule(b.dataset.openModule);});b.addEventListener('keydown',e=>{if(e.key==='Enter')navigateModule(b.dataset.openModule);});});
+    $$('[data-add-module]:not(#academicTree [data-add-module])').forEach(b=>b.onclick=()=>{const [y,s]=b.dataset.addModule.split('-');openForm('module',null,{year:Number(y),semester:Number(s)});});
+    $$('[data-add]').forEach(b=>b.onclick=()=>openForm(b.dataset.add,null,{moduleId:b.dataset.moduleId!==undefined?b.dataset.moduleId:(b.dataset.add==='countdown'?'':currentModuleId)}));
+    $$('[data-edit-module]').forEach(b=>b.onclick=e=>{e.stopPropagation();openForm('module',b.dataset.editModule);});
+    $$('[data-unarchive-module]').forEach(b=>b.onclick=()=>{const m=moduleById(b.dataset.unarchiveModule);if(m){m.archived=false;save();render();toast('Module restored');}});
+    $$('[data-edit-assignment]').forEach(b=>b.onclick=()=>openForm('assignment',b.dataset.editAssignment));
+    $$('[data-edit-note]').forEach(b=>b.onclick=()=>openForm('note',b.dataset.editNote));
+    $$('[data-cd-edit]').forEach(b=>b.onclick=()=>{const [k,id]=b.dataset.cdEdit.split(':');openForm(k,id);});
+    $$('[data-cd-done]').forEach(b=>b.onclick=()=>{const a=state.assignments.find(x=>x.id===b.dataset.cdDone);if(a){a.status='Completed';save();render();toast('Assignment marked as done');}});
+    $$('[data-cd-filter]').forEach(b=>b.onclick=()=>{cdFilter=b.dataset.cdFilter;render();});
+    $$('[data-edit-exam]').forEach(b=>b.onclick=()=>openForm('exam',b.dataset.editExam));
+    $$('[data-edit-event]').forEach(b=>b.onclick=()=>openForm('event',b.dataset.editEvent));
+    $$('[data-edit-session]').forEach(b=>b.onclick=()=>openForm('study',b.dataset.editSession));
+    $$('[data-toggle-session]').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.toggleSession);if(s){s.completed=!s.completed;save();render();toast(s.completed?'Study session completed':'Session marked as planned');}});
+    $$('[data-edit-file]').forEach(b=>b.onclick=()=>openFileMenu(b.dataset.editFile));
+    $$('[data-download-file]').forEach(b=>b.onclick=()=>downloadFile(b.dataset.downloadFile));
+    $$('[data-preview-file]').forEach(b=>b.onclick=()=>previewFile(b.dataset.previewFile));
+    $$('[data-delete]').forEach(b=>b.onclick=()=>confirmDelete(b.dataset.delete));
+    $$('[data-module-tab]').forEach(b=>b.onclick=()=>{moduleTab=b.dataset.moduleTab;render();});
+    $$('[data-assignment-filter]').forEach(b=>b.onclick=()=>{assignmentFilter=b.dataset.assignmentFilter;render();});
+    $$('[data-file-filter]').forEach(b=>b.onclick=()=>{fileFilter=b.dataset.fileFilter;render();});
+    $$('[data-upload-category]').forEach(b=>b.onclick=()=>chooseFiles(b.dataset.uploadCategory,b.dataset.moduleId));
+    const mf=$('#moduleFilter');if(mf)mf.oninput=()=>{$$('#moduleGrid .module-list-card').forEach(el=>el.style.display=el.textContent.toLowerCase().includes(mf.value.toLowerCase())?'':'none');};
+    const as=$('#assignmentSearch');if(as)as.oninput=()=>{const q=as.value.toLowerCase();$$('.data-table tbody tr').forEach(tr=>tr.style.display=tr.textContent.toLowerCase().includes(q)?'':'none');};
+    const af=$('#assignmentModuleFilter');if(af)af.onchange=()=>{$$('.data-table tbody tr').forEach(tr=>tr.style.display=!af.value||tr.children[1].textContent===moduleName(af.value)?'':'none');};
+    const ns=$('#notesSearch');if(ns)ns.oninput=()=>{noteQuery=ns.value;const pos=ns.selectionStart;const html=renderNotes();$('#pageContent').innerHTML=html;bindPageActions();const n=$('#notesSearch');n.focus();n.setSelectionRange(pos,pos);};
+    const fs=$('#filesSearch');if(fs)fs.oninput=()=>{const q=fs.value.toLowerCase();$$('.file-tile').forEach(el=>el.style.display=el.textContent.toLowerCase().includes(q)?'':'none');};
+    const ff=$('#fileModuleFilter');if(ff)ff.onchange=()=>{$$('.file-tile').forEach(el=>el.style.display=!ff.value||el.textContent.toLowerCase().includes(moduleName(ff.value).toLowerCase())?'':'none');};
+    if($('#prevMonth'))$('#prevMonth').onclick=()=>{selectedMonth=new Date(selectedMonth.getFullYear(),selectedMonth.getMonth()-1,1);render();};
+    if($('#nextMonth'))$('#nextMonth').onclick=()=>{selectedMonth=new Date(selectedMonth.getFullYear(),selectedMonth.getMonth()+1,1);render();};
+    $$('[data-calendar-date]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.calendarDate;render();});
+    if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();toast('Profile saved');};
+    $$('[data-theme]').forEach(b=>b.onclick=()=>setTheme(b.dataset.theme));
+    if($('#exportData'))$('#exportData').onclick=exportData;
+    if($('#importData'))$('#importData').onclick=()=>$('#importInput').click();
+    if($('#importInput'))$('#importInput').onchange=importData;
+    if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();toast('Grading scale saved');};
+  }
+  function setTheme(theme){state.settings.theme=theme;state.settings.appearance={...getAp(),mode:theme};applyAppearance();save();toast(`${theme==='light'?'Light':'Dark'} mode enabled`);}
+
+  const formSpecs={
+    module:{title:'Module details',collection:'modules',fields:[['name','Module name','text',true],['code','Module code','text',false],['year','Academic year','select',true,years.map((x,i)=>[i+1,x])],['semester','Semester','select',true,[[1,'Semester 1'],[2,'Semester 2']]],['description','Description','textarea',false],['color','Accent color','color',false],['icon','Module icon / symbol','text',false],['archived','Archive this module','checkbox',false]]},
+    assignment:{title:'Assignment details',collection:'assignments',fields:[['title','Assignment title','text',true],['moduleId','Module','module',true],['description','Description','textarea',false],['issueDate','Issue date','date',false],['dueDate','Due date','date',false],['priority','Priority','select',true,[['Low','Low'],['Medium','Medium'],['High','High']]],['status','Status','select',true,[['Not Started','Not Started'],['In Progress','In Progress'],['Completed','Completed'],['Submitted','Submitted']]],['personalNotes','Personal notes','textarea',false],['attachmentUrl','Assignment document URL','url',false]]},
+    note:{title:'Study note',collection:'notes',fields:[['title','Note title','text',true],['moduleId','Related module','module',false],['topic','Topic / category','text',false],['content','Your note','textarea',false],['tags','Tags (comma separated)','text',false],['pinned','Pin this note','checkbox',false]]},
+    exam:{title:'Examination / result',collection:'exams',fields:[['name','Examination name','text',true],['moduleId','Module','module',true],['date','Examination date','date',false],['time','Start time','time',false],['endTime','End time','time',false],['venue','Venue / hall','text',false],['marks','Marks','number',false],['grade','Grade','text',false],['credits','Credits','number',false],['status','Results status','select',true,[['Scheduled','Scheduled'],['Pending','Pending'],['Released','Released']]],['remarks','Personal remarks','textarea',false]]},
+    event:{title:'Timetable item',collection:'events',fields:[['title','Title','text',true],['type','Session type','select',true,[['Lecture','Lecture'],['Tutorial','Tutorial'],['Laboratory','Laboratory'],['Practical','Practical'],['Personal Study','Personal Study']]],['moduleId','Module','module',false],['date','Date','date',true],['startTime','Starting time','time',true],['endTime','Ending time','time',true],['location','Location','text',false],['description','Description','textarea',false]]},
+    countdown:{title:'Countdown',collection:'countdowns',fields:[['title','What are you counting down to?','text',true],['date','Date','date',true],['time','Time (optional)','time',false],['moduleId','Which module is this countdown for?','module',false],['color','Colour','swatches',false],['note','Note (optional)','textarea',false]]},
+    study:{title:'Study session',collection:'sessions',fields:[['title','Study objective / title','text',true],['moduleId','Module','module',true],['date','Study date','date',true],['startTime','Start time','time',false],['duration','Planned duration (hours)','number',false],['completed','Completed','checkbox',false],['notes','Session notes','textarea',false]]},
+    file:{title:'Add resource link',collection:'files',fields:[['name','Resource title','text',true],['moduleId','Related module','module',false],['category','Category','select',true,[['Resources','Resources'],['Lecture Materials','Lecture Materials'],['Tutorials','Tutorials'],['Practicals','Practicals'],['Past Papers','Past Papers']]],['url','URL','url',true],['description','Description','textarea',false]]},
+    resourceLink:{title:'External resource link',collection:'files',fields:[['name','Resource title','text',true],['moduleId','Related module','module',false],['category','Category','select',true,[['Resources','Resources'],['Lecture Materials','Lecture Materials'],['Tutorials','Tutorials'],['Practicals','Practicals'],['Past Papers','Past Papers']]],['url','URL','url',true],['description','Description','textarea',false]]}
+  };
+  function openForm(type,id=null,defaults={}){if(type==='file'&&!id){chooseFiles(fileFilter==='All'?'Resources':fileFilter,defaults.moduleId||currentModuleId);return;}const spec=formSpecs[type];if(!spec)return;if(type==='countdown'){const field=spec.fields.find(f=>f[0]==='targetId');if(field)field[4]=[['','Countdown details'],...state.assignments.map(a=>[`assignment:${a.id}`,`Assignment: ${a.title}`]),...state.exams.map(e=>[`exam:${e.id}`,`Exam: ${e.name}`]),...state.events.map(e=>[`event:${e.id}`,`Event: ${e.title}`]),...taskList().map(t=>[`studyTask:${t.id}`,`Task: ${t.title}`]),...state.sessions.map(t=>[`study:${t.id}`,`Session: ${t.title}`])];}const existing=id?state[spec.collection].find(x=>x.id===id):null;const data={...(existing||{}),...defaults};if(type==='countdown'&&!data.date){const dd=new Date();dd.setDate(dd.getDate()+1);data.date=isoOf(dd);}const fields=spec.fields.map(([name,label,kind,required,opts])=>{let input='';const val=data[name]??(name==='priority'?'Medium':name==='status'?(type==='assignment'?'Not Started':type==='exam'?'Scheduled':''):name==='color'?'#7d98ff':name==='icon'?'◈':'');if(kind==='select'){input=`<select name="${name}" ${required?'required':''}>${(opts||[]).map(([v,l])=>`<option value="${esc(v)}" ${String(val)===String(v)?'selected':''}>${esc(l)}</option>`).join('')}</select>`;}else if(kind==='module'){input=`<select name="moduleId" ${required?'required':''}><option value="">${type==='countdown'?'Common — university-wide (no module)':'Select a module'}</option>${activeModules().map(m=>`<option value="${m.id}" ${val===m.id?'selected':''}>${esc(m.name)} · ${esc(m.code||'No code')}</option>`).join('')}</select>`;}else if(kind==='swatches'){const cur=String(val||'#7d98ff');input=`<div class="fswatches">${['#7d98ff','#a78cff','#f3b66b','#6fdc9f','#4fd0c0','#5ccfff','#c3e06a','#ff9a5a','#f08aa0'].map(c=>`<label class="fsw" style="--c:${c}"><input type="radio" name="${name}" value="${c}" ${cur.toLowerCase()===c?'checked':''}><i></i></label>`).join('')}</div>`;}else if(kind==='textarea'){input=`<textarea name="${name}" ${required?'required':''} placeholder="Write here...">${esc(val)}</textarea>`;}else if(kind==='checkbox'){input=`<label style="display:flex;align-items:center;gap:8px;color:var(--bright)"><input type="checkbox" name="${name}" ${val?'checked':''} style="width:auto;min-height:auto"> ${label}</label>`;}else{input=`<input type="${kind}" name="${name}" value="${esc(val)}" ${name==='title'&&type==='countdown'?'placeholder="Model exam, practical, results day…"':''} ${required?'required':''} ${kind==='number'?'step="any"':''}>`;}
+      return `<div class="form-field ${['textarea','swatches'].includes(kind)?'full':''}">${kind==='checkbox'?'':`<label>${label}${required?' *':''}</label>`}${input}</div>`;}).join('');const html=`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${id?'Edit':'Create'} ${spec.title.toLowerCase()}</h2><button class="icon-btn" data-close-modal>×</button></div><form id="entityForm"><div class="modal-body"><div class="form-grid">${fields}</div></div><div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button>${id?`<button type="button" class="button button-danger" id="deleteEntity">Delete</button>`:''}<button class="button button-primary" type="submit">${id?'Save changes':'Create'}</button></div></form></div>`;showModal(html);$('[data-close-modal]').onclick=closeModal;$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#entityForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const item={...data};for(const [key,value] of fd.entries()){item[key]=value;}for(const [name,,kind] of spec.fields){if(kind==='checkbox')item[name]=!!$(`[name="${name}"]`,e.currentTarget)?.checked;}if(type==='module'){item.year=Number(item.year);item.semester=Number(item.semester);item.archived=!!item.archived;}if(type==='assignment'&&item.dueDate&&item.issueDate&&item.dueDate<item.issueDate){toast('Due date cannot be earlier than issue date.','error');return;}if(type==='study'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(type==='study'&&item.startTime&&!item.endTime&&Number(item.duration)>0){const total=Number(item.startTime.slice(0,2))*60+Number(item.startTime.slice(3))+Number(item.duration)*60;if(total<1440)item.endTime=`${String(Math.floor(total/60)).padStart(2,'0')}:${String(Math.floor(total%60)).padStart(2,'0')}`;}if(type==='study'&&item.lessonId){const lesson=lessonList().find(l=>l.id===item.lessonId);if(lesson)lesson.revisionDate=item.date;}if(type==='event'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(id){Object.assign(existing,item,{updatedAt:new Date().toISOString()});if(type==='exam')reflectExamIntoTimetable(existing); /* v8 */}else{item.id=uid();item.createdAt=new Date().toISOString();if(type==='assignment'||type==='lesson')item.status=item.status||'Not Started';if(type==='study'){item.type='Study';if(item.startTime&&item.endTime){const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3));item.duration=(mins(item.endTime)-mins(item.startTime))/60;}}state[spec.collection].push(item);}save();closeModal();if(type==='module'&&id&&item.archived&&currentModuleId===id){page=`semester-${item.year}-${item.semester}`;currentModuleId=null;}render();toast(id?'Changes saved':`${spec.title} created`);};if(id)$('#deleteEntity').onclick=()=>{closeModal();confirmDelete(`${type}:${id}`);};}
+  function showModal(html){$('#modalRoot').innerHTML=html;document.body.style.overflow='hidden';const first=$('input:not([type=checkbox]),textarea,select',$('#modalRoot'));if(first)setTimeout(()=>first.focus(),50);}
+  function closeModal(){$('#modalRoot').innerHTML='';document.body.style.overflow='';}
+  function confirmDelete(key){const [type,id]=key.split(':');const map={lesson:'lessons',studyTask:'studyTasks',module:'modules',assignment:'assignments',note:'notes',exam:'exams',event:'events',session:'sessions',countdown:'countdowns'};if(type==='file'){const f=state.files.find(x=>x.id===id);if(!f)return;showModal(`<div class="modal"><div class="modal-head"><h2>Remove resource?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">Remove <strong>${esc(f.name)}</strong> from your library?</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Remove</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=async()=>{state.files=state.files.filter(x=>x.id!==id);await deleteBlob(id);save();closeModal();render();toast('Resource removed');};return;}const collection=map[type];if(!collection)return;const item=state[collection].find(x=>x.id===id);if(!item)return;showModal(`<div class="modal"><div class="modal-head"><h2>Delete this item?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">This will permanently remove <strong>${esc(item.name||item.title)}</strong> from this browser's workspace.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Delete</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=()=>{state[collection]=state[collection].filter(x=>x.id!==id);if(type==='module'){state.assignments=state.assignments.filter(x=>x.moduleId!==id);state.notes=state.notes.filter(x=>x.moduleId!==id);state.files=state.files.filter(x=>x.moduleId!==id);state.events=state.events.filter(x=>x.moduleId!==id);state.exams=state.exams.filter(x=>x.moduleId!==id);state.sessions=state.sessions.filter(x=>x.moduleId!==id);state.lessons=lessonList().filter(x=>x.moduleId!==id);state.studyTasks=taskList().filter(x=>x.moduleId!==id);}save();closeModal();render();toast('Item deleted');};}
+
+  // Uploaded file bodies are stored in IndexedDB; metadata remains in the workspace backup.
+  const DB_NAME='unidesk-file-store', DB_VERSION=1;
+  function openDB(){return new Promise((resolve,reject)=>{if(!('indexedDB'in window)){reject(new Error('IndexedDB is not available'));return;}const req=indexedDB.open(DB_NAME,DB_VERSION);req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('blobs'))db.createObjectStore('blobs',{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+  async function putBlob(id,file){const db=await openDB();return new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite');tx.objectStore('blobs').put({id,blob:file});tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>{db.close();reject(tx.error);};});}
+  async function getBlob(id){const db=await openDB();return new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readonly'),r=tx.objectStore('blobs').get(id);r.onsuccess=()=>{db.close();resolve(r.result?.blob);};r.onerror=()=>{db.close();reject(r.error);};});}
+  async function deleteBlob(id){try{const db=await openDB();await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite');tx.objectStore('blobs').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();}catch(e){console.warn(e);}}
+  let uploadContext={category:'Resources',moduleId:null};
+  function chooseFiles(category='Resources',moduleId=null){uploadContext={category,moduleId};$('#hiddenFileInput').accept='';$('#hiddenFileInput').click();}
+  $('#hiddenFileInput').addEventListener('change',async e=>{const files=[...e.target.files];if(!files.length)return;let added=0;for(const file of files){const id=uid();try{await putBlob(id,file);state.files.push({id,name:file.name,size:file.size,type:file.type,category:uploadContext.category,moduleId:uploadContext.moduleId,createdAt:new Date().toISOString(),isUpload:true});added++;}catch(err){console.error(err);toast(`Could not store ${file.name}. Browser storage may be unavailable.`,'error');}}save();e.target.value='';render();if(added)toast(`${added} file${added===1?'':'s'} added to your library`);});
+  async function previewFile(id){const meta=state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const type=blob.type||meta.type||'';if(type.includes('pdf')||type.startsWith('image/')){const url=URL.createObjectURL(blob);showModal(`<div class="modal wide"><div class="modal-head"><h2>${esc(meta.name)}</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body" style="max-height:70vh;overflow:auto;text-align:center">${type.includes('pdf')?`<iframe src="${url}" title="${esc(meta.name)}" style="width:100%;height:65vh;border:0;border-radius:8px;background:#fff"></iframe>`:`<img src="${url}" alt="${esc(meta.name)}" style="max-width:100%;max-height:65vh;border-radius:8px">`}</div><div class="modal-foot"><button class="button button-secondary" id="previewDownload">↓ Download</button><button class="button button-quiet" data-close-modal>Close</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=()=>{closeModal();URL.revokeObjectURL(url);});$('#previewDownload').onclick=()=>downloadFile(id);}else{toast('Preview is not available for this format. Download the file to open it.');downloadFile(id);}}catch(e){toast('Could not preview this file.','error');}}
+  async function downloadFile(id){const meta=state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=meta.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){toast('Could not download this file.','error');}}
+  function openFileMenu(id){const f=state.files.find(x=>x.id===id);if(!f)return;showModal(`<div class="modal"><div class="modal-head"><h2>Resource details</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><strong>${esc(f.name)}</strong><p style="font-size:12.2px;color:var(--soft)">${esc(f.category)} · ${fmtBytes(f.size||0)}</p><div class="form-field" style="margin-top:12px"><label>Rename resource</label><input id="renameFile" value="${esc(f.name)}"></div><div class="form-field" style="margin-top:12px"><label>Category</label><select id="recat">${['Lecture Materials','Tutorials','Practicals','Past Papers','Resources'].map(c=>`<option ${c===f.category?'selected':''}>${c}</option>`).join('')}</select></div></div><div class="modal-foot"><button class="button button-danger" id="removeFile">Remove</button><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" id="saveFile">Save</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#removeFile').onclick=()=>{closeModal();confirmDelete(`file:${id}`);};$('#saveFile').onclick=()=>{f.name=$('#renameFile').value.trim()||f.name;f.category=$('#recat').value;save();closeModal();render();toast('Resource updated');};}
+
+  function captureWorkspace(){
+    settleTimer();
+    state.workspaceView={page,currentModuleId,moduleTab,assignmentFilter,noteQuery,fileFilter,selectedMonth:selectedMonth.toISOString(),selectedCalendarDate,openedYears:[...openedYears],openedSemesters:[...openedSemesters],settingsTab,studyTab,scheduleView,studyDate,lessonModule,lessonYear,lessonSemester,profileTab,examTab,timer:{...timer,running:false,deadline:0,lastTick:0}};
+    return JSON.parse(JSON.stringify(state));
+  }
+  function restoreWorkspaceView(){
+    const v=state.workspaceView;if(!v)return;
+    page=v.page||page;currentModuleId=v.currentModuleId||null;moduleTab=v.moduleTab||moduleTab;assignmentFilter=v.assignmentFilter||assignmentFilter;noteQuery=v.noteQuery||'';fileFilter=v.fileFilter||fileFilter;
+    if(v.selectedMonth&&!Number.isNaN(Date.parse(v.selectedMonth)))selectedMonth=new Date(v.selectedMonth);selectedCalendarDate=v.selectedCalendarDate||selectedCalendarDate;
+    openedYears=new Set(v.openedYears||[...openedYears]);openedSemesters=new Set(v.openedSemesters||[...openedSemesters]);settingsTab=v.settingsTab||settingsTab;studyTab=v.studyTab||studyTab;scheduleView=v.scheduleView||scheduleView;studyDate=v.studyDate||studyDate;lessonModule=v.lessonModule||'';lessonYear=v.lessonYear||'';lessonSemester=v.lessonSemester||'';profileTab=v.profileTab||profileTab;examTab=v.examTab||examTab;
+    if(v.timer)Object.assign(timer,v.timer,{running:false,deadline:0,lastTick:0});
+  }
+  async function allLocalBlobs(){const db=await openDB();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readonly'),r=tx.objectStore('blobs').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}finally{db.close();}}
+  async function replaceLocalBackup(incoming,records){
+    const db=await openDB(),previous=localStorage.getItem(STORAGE_KEY);
+    try{await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite'),store=tx.objectStore('blobs');store.clear();for(const record of records)store.put(record);
+      try{localStorage.setItem(STORAGE_KEY,JSON.stringify(incoming));}catch(error){tx.abort();reject(error);return;}
+      tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>{if(previous===null)localStorage.removeItem(STORAGE_KEY);else localStorage.setItem(STORAGE_KEY,previous);reject(tx.error||new Error('Restore failed. Your original workspace was retained.'));};
+    });}finally{db.close();}
+  }
+  async function exportData(){
+    const button=$('#exportData');if(button){button.disabled=true;button.textContent='Preparing complete backup…';}
+    try{
+      const snapshot=captureWorkspace(),records=cloudUser?[]:await allLocalBlobs();
+      const ids=new Set(records.map(r=>r.id));
+      const required=(snapshot.files||[]).filter(f=>f.isUpload&&!f.url).map(f=>f.id);
+      if(snapshot.settings?.appearance?.hasImage||snapshot.settings?.appearance?.bg==='image')required.push('app-bg');
+      // v8: the exam timetable PDF and a custom alarm sound must be inside the backup too
+      if(snapshot.examTimetable?.fileId)required.push(snapshot.examTimetable.fileId);
+      if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');
+      for(const id of required){if(ids.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create a complete backup: missing file ${snapshot.files.find(f=>f.id===id)?.name||id}. Restore the original file first.`);records.push({id,blob});ids.add(id);}
+      const blob=await createBackup(snapshot,records),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unidesk-complete-${todayISO()}.unidesk`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('Complete backup exported, including all uploaded files and images');
+    }catch(error){toast(error.message||'Could not create complete backup','error');}finally{if(button){button.disabled=false;button.textContent='↓ Export data backup';}}
+  }
+  async function importData(e){
+    const file=e.target.files?.[0];e.target.value='';if(!file)return;
+    try{
+      let incoming,records=null;
+      if(file.name.toLowerCase().endsWith('.json'))incoming=JSON.parse(await file.text());else{const backup=await readBackup(await file.arrayBuffer());incoming=backup.state;records=backup.records;}
+      if(!incoming||!Array.isArray(incoming.modules)||!Array.isArray(incoming.assignments))throw new Error('This file does not look like a UniDesk backup.');
+      showModal(`<div class="modal"><div class="modal-head"><h2>Replace workspace data?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p>This replaces your current workspace, settings, images and attachments. Export your current backup first.</p>${records===null?'<p>This older JSON backup does not include uploaded file contents or background images.</p>':''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmImport">Replace data</button></div></div>`);
+      $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
+      $('#confirmImport').onclick=async()=>{
+        const button=$('#confirmImport');button.disabled=true;button.textContent='Restoring…';
+        try{
+          const merged={...initialState(),...incoming,files:incoming.files||[],profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
+          if(records!==null){
+            if(!cloudUser)await replaceLocalBackup(merged,records);
+            else{const originals=[];try{for(const record of records){originals.push({id:record.id,blob:await getBlob(record.id)});await putBlob(record.id,record.blob);}}catch(error){for(const original of originals){try{if(original.blob)await putBlob(original.id,original.blob);else await deleteBlob(original.id);}catch{}}throw error;}}
+          }
+          state=merged;restoreWorkspaceView();save();closeModal();applyAppearance();applySidebar();await loadBgImage();render();toast(records===null?'Older data backup imported; original attachments must be supplied separately':'Complete backup restored, including files and images');
+        }catch(error){toast(error.message||'Could not restore backup','error');button.disabled=false;button.textContent='Replace data';}
+      };
+    }catch(error){toast(error.message||'Could not import backup','error');}
+  }
+
+  // Header interactions
+  $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
+  $('#collapseYears').onclick=()=>{if(openedYears.size){openedYears.clear();openedSemesters.clear();}else{years.forEach((_,i)=>openedYears.add(String(i+1)));[1,2,3,4].forEach(y=>[1,2].forEach(s=>openedSemesters.add(`${y}-${s}`)));}renderTree();};
+  $('#themeToggle').onclick=()=>setTheme(document.body.classList.contains('light-mode')?'dark':'light');
+  $('#profileSettings').onclick=()=>setPage('settings');
+  const search=$('#globalSearch'),results=$('#searchResults');search.addEventListener('focus',()=>{$('.search-wrap').classList.add('search-open');});search.addEventListener('blur',()=>setTimeout(()=>{$('.search-wrap').classList.remove('search-open');results.classList.remove('show');},180));search.addEventListener('input',()=>{const q=search.value.trim().toLowerCase();if(!q){results.classList.remove('show');return;}const matches=[];activeModules().forEach(m=>{if(`${m.name} ${m.code}`.toLowerCase().includes(q))matches.push({type:'Module',title:m.name,sub:m.code,action:()=>navigateModule(m.id)});});state.assignments.forEach(a=>{if(`${a.title} ${a.description}`.toLowerCase().includes(q))matches.push({type:'Assignment',title:a.title,sub:moduleName(a.moduleId),action:()=>setPage('assignments')});});state.notes.forEach(n=>{if(`${n.title} ${n.content} ${n.topic}`.toLowerCase().includes(q))matches.push({type:'Note',title:n.title,sub:moduleName(n.moduleId),action:()=>setPage('notes')});});state.files.forEach(f=>{if(f.name.toLowerCase().includes(q))matches.push({type:'File',title:f.name,sub:f.category,action:()=>setPage('files')});});state.countdowns.forEach(c=>{if(c.title.toLowerCase().includes(q))matches.push({type:'Countdown',title:c.title,sub:c.date,action:()=>setPage('countdowns')});});results.innerHTML=matches.slice(0,8).map((m,i)=>`<button class="search-result" data-search-result="${i}">${esc(m.title)}<small>${m.type} · ${esc(m.sub||'')}</small></button>`).join('')||`<div style="padding:10px;color:var(--soft);font-size:13.4px">No results found.</div>`;results.classList.add('show');$$('[data-search-result]').forEach(b=>b.onclick=()=>{matches[Number(b.dataset.searchResult)].action();search.value='';results.classList.remove('show');});});
+  document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();search.focus();}if(e.key==='Escape'){if($('#modalRoot').firstElementChild)closeModal();closeSidebar();}});
+
+
+  /* =====================================================================
+     UniDesk v2 — icons, live clock, profile panel, quick add, dashboard FX
+     ===================================================================== */
+  const ICON_PATHS = {"home": "<path d=\"M3 11l9-8 9 8\"/><path d=\"M5 10v10h5v-6h4v6h5V10\"/>", "assignments": "<rect x=\"6\" y=\"4\" width=\"12\" height=\"17\" rx=\"2\"/><path d=\"M9 4h6v3H9z\"/><path d=\"M9 12h6M9 16h4\"/>", "notes": "<path d=\"M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z\"/><path d=\"M14 3v5h5M9 13h6M9 17h4\"/>", "files": "<path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/>", "timetable": "<rect x=\"3\" y=\"4\" width=\"18\" height=\"17\" rx=\"2\"/><path d=\"M3 9h18M9 9v12M15 9v12\"/>", "calendar": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 3v4M16 3v4M3 10h18\"/>", "exams": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"5\"/><circle cx=\"12\" cy=\"12\" r=\"1.5\"/>", "planner": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/>", "settings": "<path d=\"M4 7h10M18 7h2M4 17h2M10 17h10\"/><circle cx=\"16\" cy=\"7\" r=\"2\"/><circle cx=\"8\" cy=\"17\" r=\"2\"/>", "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4\"/>", "bell": "<path d=\"M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8\"/><path d=\"M10 21h4\"/>", "search": "<circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-4-4\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "clock": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/>", "menu": "<path d=\"M4 6h16M4 12h16M4 18h16\"/>", "x": "<path d=\"M6 6l12 12M18 6L6 18\"/>", "check": "<path d=\"M5 12l5 5 9-10\"/>", "moon": "<path d=\"M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z\"/>", "module": "<path d=\"M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z\"/><path d=\"M4 21V5M9 8h6\"/>", "upload": "<path d=\"M12 16V4M7 9l5-5 5 5\"/><path d=\"M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4\"/>", "timer": "<circle cx=\"12\" cy=\"13\" r=\"8\"/><path d=\"M12 9v4l2 2M9 2h6\"/>", "edit": "<path d=\"M4 20h4L19 9l-4-4L4 16z\"/><path d=\"M13.5 6.5l4 4\"/>", "trash": "<path d=\"M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6\"/>", "camera": "<path d=\"M4 8h3l2-3h6l2 3h3v11H4z\"/><circle cx=\"12\" cy=\"13\" r=\"3.5\"/>", "play": "<path d=\"M7 4l13 8-13 8z\"/>", "task": "<rect x=\"6\" y=\"4\" width=\"12\" height=\"17\" rx=\"2\"/><path d=\"M9 4h6v3H9z\"/><path d=\"M9 12h6M9 16h4\"/>"};
+  const svgi = (name,size=20,sw=1.8) => `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]||''}</svg>`;
+  const isoOf = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches || getPf().animations===false;
+  let freshNav = true, stopFx = () => {};
+  let drawerOpen = false, pMonth = new Date(), pSel = todayISO();
+  const KIND = { assignment:{c:'#e7af6b',l:'Assignment'}, exam:{c:'#b194ff',l:'Exam'}, countdown:{c:'#f08aa0',l:'Countdown'}, event:{c:'#6d9aff',l:'Class'}, study:{c:'#5ccbbd',l:'Study'} };
+
+  const APDEF={mode:'dark',accent:null,bg:'none',blur:0,dim:35,glass:78,glassOn:true,gblur:14,autoMatch:true,scale:100,palette:null,hasImage:false,imgPalette:null};
+  const PFDEF={animations:true,particles:true,ticker:true,weekStrip:true,clock24:false,seconds:true};
+  const getAp=()=>({...APDEF,mode:state.settings.theme||'dark',...(state.settings.appearance||{})});
+  const getPf=()=>({...PFDEF,...(state.settings.prefs||{})});
+  // ---------- Live date & time (shown in the top bar on every page)
+  const clockEls={t:$('#clockTime'),d:$('#clockDate'),w:$('#liveClock')};
+  const dateFmt=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+  const fullFmt=new Intl.DateTimeFormat('en-US',{dateStyle:'full',timeStyle:'long'});
+  let clockFmt=null,clockKey='',clockMinute=-1;
+  function tickClock(){
+    const d=new Date(),pf=getPf(),key=`${pf.seconds}|${pf.clock24}`;
+    if(key!==clockKey){clockKey=key;clockFmt=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',second:pf.seconds?'2-digit':undefined,hour12:!pf.clock24});clockMinute=-1;}
+    const t=clockFmt.format(d);if(clockEls.t.textContent!==t)clockEls.t.textContent=t;
+    const m=Math.floor(d.getTime()/60000);
+    if(m!==clockMinute){clockMinute=m;clockEls.d.textContent=dateFmt.format(d);clockEls.w.title=fullFmt.format(d);}
+  }
+  tickClock(); setInterval(tickClock,1000);
+  if(/Mac|iPhone|iPad/.test(navigator.platform)) $('.search-wrap kbd').textContent='⌘ K';
+
+  // ---------- Shared data helpers
+  function taskItems(){
+    return [
+      ...state.assignments.filter(a=>a.dueDate).map(a=>({kind:'assignment',id:a.id,date:a.dueDate,title:a.title,sub:moduleName(a.moduleId),done:['Completed','Submitted'].includes(a.status),overdue:isOverdue(a)})),
+      ...state.exams.filter(e=>e.date).map(e=>({kind:'exam',id:e.id,date:e.date,title:e.name,sub:moduleName(e.moduleId),done:e.status==='Released'})),
+      ...state.events.filter(e=>e.date).map(e=>({kind:'event',id:e.id,date:e.date,title:e.title,sub:`${e.startTime||''}${e.endTime?' – '+e.endTime:''}`.trim()||e.type||'Class',time:e.startTime||''})),
+      ...state.countdowns.filter(c=>c.date).map(c=>({kind:'countdown',id:c.id,date:c.date,title:c.title,sub:cdWhen(c),done:false,time:c.time||''})),
+      ...taskList().filter(t=>t.deadline).map(t=>({kind:'assignment',id:t.id,date:t.deadline,title:t.title,sub:moduleName(t.moduleId),done:!!t.completed,overdue:t.deadline<todayISO()&&!t.completed})),
+      ...state.sessions.filter(s=>s.date).map(s=>({kind:'study',id:s.id,date:s.date,title:s.title||'Study session',sub:moduleName(s.moduleId),done:!!s.completed,time:s.startTime||''}))
+    ].sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||'')));
+  }
+  function weekDates(){const d=new Date(),dow=(d.getDay()+6)%7;return Array.from({length:7},(_,i)=>isoOf(new Date(d.getFullYear(),d.getMonth(),d.getDate()-dow+i)));}
+  function donutSvg(segs,total,size=140,stroke=15){
+    const R=(size-stroke)/2-2,C=2*Math.PI*R,cx=size/2,vis=segs.filter(s=>s.v>0),gap=vis.length>1?3:0;let off=0;
+    const arcs=vis.map(s=>{const len=Math.max(1,s.v/total*C-gap);const el=`<circle class="seg" cx="${cx}" cy="${cx}" r="${R}" fill="none" stroke="${s.c}" stroke-width="${stroke}" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-off}" stroke-linecap="round" style="--c:${C}"/>`;off+=s.v/total*C;return el;}).join('');
+    return `<svg viewBox="0 0 ${size} ${size}" class="donut-svg"><circle cx="${cx}" cy="${cx}" r="${R}" fill="none" stroke="var(--track)" stroke-width="${stroke}"/><g transform="rotate(-90 ${cx} ${cx})">${arcs}</g></svg>`;
+  }
+  const greeting=()=>{const h=new Date().getHours();return h<5?'Good night':h<12?'Good morning':h<17?'Good afternoon':h<21?'Good evening':'Good night';};
+
+  // ---------- Quick add (redesigned)
+  const QA=[['module','module','Module','Add an academic module','#7d98ff'],['assignment','assignments','Assignment','Track a deadline','#e7af6b'],['note','notes','Note','Capture an idea','#a78cff'],['file','upload','Upload files','Add a resource','#4fd0c0'],['event','calendar','Calendar event','Schedule a class','#6aa7ff'],['countdown','timer','Countdown','Count down to an event','#f08aa0'],['study','planner','Study session','Plan focused learning','#6fdc9f'],['exam','exams','Examination','Record an assessment','#ff9a5a']];
+  function openQuickAdd(){
+    showModal(`<div class="modal qa-modal" role="dialog" aria-modal="true" aria-labelledby="qaTitle"><div class="qa-head"><div><h2 id="qaTitle">Quick add</h2><p>What would you like to create?</p></div><button class="icon-btn" data-close-modal aria-label="Close">${svgi('x',20)}</button></div><div class="qa-grid">${QA.map(([kind,ic,title,sub,c],i)=>`<button class="qa-card" data-quick-type="${kind}" style="--c:${c}"><span class="qa-ico">${svgi(ic,26)}</span><span class="qa-txt"><strong>${title}</strong><small>${sub}</small></span><kbd>${i+1}</kbd></button>`).join('')}</div><div class="qa-foot"><span><kbd>1</kbd>–<kbd>8</kbd> choose quickly</span><span><kbd>Esc</kbd> close</span></div></div>`);
+    $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
+    $$('[data-quick-type]').forEach(b=>b.onclick=()=>pickQuick(b.dataset.quickType));
+    setTimeout(()=>$('.qa-card')?.focus(),60);
+  }
+  function pickQuick(t){closeModal();openForm(t,null,{moduleId:currentModuleId});}
+
+  // ---------- Profile panel (user summary, charts, task calendar)
+
+  /* =====================================================================
+     v3 — full-page Profile, Settings centre, appearance engine
+     ===================================================================== */
+  const ACCENTS=['#6c8cff','#8b7bff','#c06bff','#ff6b9d','#ff8a5b','#f3b66b','#4fd0a0','#3fc6e0'];
+  const PRESET_BGS=[
+    {id:'aurora',name:'Aurora',css:'linear-gradient(135deg,#0f1b4d,#4b2a8f 55%,#0e8fa0)',hue:262,mode:'dark'},
+    {id:'sunset',name:'Sunset',css:'linear-gradient(135deg,#2b1055,#c2417a 55%,#ff9a5a)',hue:332,mode:'dark'},
+    {id:'forest',name:'Forest',css:'linear-gradient(135deg,#06201c,#0f5a4a 55%,#6ecf9a)',hue:160,mode:'dark'},
+    {id:'ocean',name:'Ocean',css:'linear-gradient(135deg,#051a33,#0a5a9c 55%,#5fd0f0)',hue:205,mode:'dark'},
+    {id:'paper',name:'Paper',css:'linear-gradient(135deg,#f6f1e7,#ece4f5 55%,#dfeaf7)',hue:250,mode:'light'},
+    {id:'mint',name:'Mint cloud',css:'linear-gradient(135deg,#e6f7f1,#d9ecf7 55%,#efe6fa)',hue:175,mode:'light'}];
+  let settingsTab='General', bgUrl=null;
+
+  // ---- colour helpers
+  const hslHex=(h,s,l)=>{h=((h%360)+360)%360;s/=100;l/=100;const k=n=>(n+h/30)%12,a=s*Math.min(l,1-l),f=n=>l-a*Math.max(-1,Math.min(k(n)-3,Math.min(9-k(n),1)));return '#'+[f(0),f(8),f(4)].map(x=>Math.round(x*255).toString(16).padStart(2,'0')).join('');};
+  const hexHue=hex=>{const r=parseInt(hex.slice(1,3),16)/255,g=parseInt(hex.slice(3,5),16)/255,b=parseInt(hex.slice(5,7),16)/255,mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;if(!d)return 225;let h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;return ((h*60)+360)%360;};
+  function paletteFromCanvas(cv){
+    const d=cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data,bins=new Array(36).fill(0);let lum=0,sat=0,n=0;
+    for(let i=0;i<d.length;i+=4){const r=d[i],g=d[i+1],b=d[i+2],mx=Math.max(r,g,b),mn=Math.min(r,g,b),v=mx/255,s=mx?(mx-mn)/mx:0;lum+=(.2126*r+.7152*g+.0722*b)/255;sat+=s;n++;
+      if(s>.22&&v>.25){const dd=mx-mn;let h=mx===r?((g-b)/dd)%6:mx===g?(b-r)/dd+2:(r-g)/dd+4;h=((h*60)+360)%360;bins[Math.floor(h/10)%36]+=s*v;}}
+    let best=0,bw=0;for(let i=0;i<36;i++){const w=bins[i]+bins[(i+1)%36]*.6+bins[(i+35)%36]*.6;if(w>bw){bw=w;best=i;}}
+    const neutral=bw/n<.03;
+    return{lum:lum/n,sat:sat/n,hue:neutral?225:best*10+5,neutral};
+  }
+  function resolveMode(A){if(A.mode==='dark'||A.mode==='light')return A.mode;if(A.bg!=='none'&&A.palette)return A.palette.lum>.5?'light':'dark';return window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}
+
+  // ---- apply everything (theme, accent, tint, background, scale, prefs)
+  function applyAppearance(){
+    const A=getAp(),P=getPf(),mode=resolveMode(A),b=document.body,st=b.style;
+    b.classList.toggle('light-mode',mode==='light');
+    const hasBg=A.bg!=='none'&&(A.bg!=='image'||bgUrl);
+    b.classList.toggle('has-bg',!!hasBg);
+    const pal=A.autoMatch&&A.bg!=='none'?A.palette:null;
+    let accent='#6c8cff',accent2='#a18aff';
+    if(A.accent){accent=A.accent;accent2=hslHex(hexHue(A.accent)+42,72,mode==='dark'?68:55);}
+    else if(pal){const h=pal.hue;accent=hslHex(h,pal.neutral?55:78,mode==='dark'?66:50);accent2=hslHex(h+45,70,mode==='dark'?68:54);}
+    st.setProperty('--accent-ink',mode==='dark'?hslHex(hexHue(accent),92,80):hslHex(hexHue(accent),62,36));st.setProperty('--accent',accent);st.setProperty('--accent-2',accent2);st.setProperty('--blue',accent);st.setProperty('--blue-2',accent);st.setProperty('--violet',accent2);
+    const tint=['--bg','--surface','--surface-2','--surface-3'];
+    if(pal&&!pal.neutral){const h=pal.hue;const v=mode==='dark'?[[28,6],[24,9],[22,11.5],[20,15]]:[[45,95],[40,99],[38,97],[34,94]];tint.forEach((k,i)=>st.setProperty(k,hslHex(h,v[i][0],v[i][1])));}
+    else tint.forEach(k=>st.removeProperty(k));
+    // background layer
+    const img=$('#bgLayer .bg-img'),shade=$('#bgLayer .bg-shade');
+    if(hasBg){
+      const preset=PRESET_BGS.find(p=>p.id===A.bg);
+      img.style.backgroundImage=A.bg==='image'?`url("${bgUrl}")`:preset?.css||'none';
+      img.style.filter=A.blur?`blur(${A.blur}px)`:'none';
+      shade.style.background=mode==='light'?`rgba(250,252,255,${A.dim/100})`:`rgba(6,8,18,${A.dim/100})`;
+    }
+    st.setProperty('--glass',(A.glassOn===false?100:A.glass)+'%');st.setProperty('--gblur',(A.glassOn===false?0:A.gblur)+'px');
+    st.zoom=A.scale===100?'':String(A.scale/100);b.classList.toggle('ui-large',A.scale>=112);
+    b.classList.toggle('no-motion',P.animations===false);
+    const ti=$('#themeToggle');if(ti)ti.innerHTML=svgi(mode==='light'?'moon':'sun',20);
+    const tm=document.querySelector('meta[name=theme-color]');if(tm)tm.content=mode==='light'?'#f1f4fa':'#0b0d14';
+  }
+  async function loadBgImage(){
+    const A=getAp();if(bgUrl){URL.revokeObjectURL(bgUrl);bgUrl=null;}
+    if(A.bg==='image'){try{const blob=await getBlob('app-bg');if(blob)bgUrl=URL.createObjectURL(blob);else{state.settings.appearance={...A,bg:'none'};save();}}catch(e){console.warn(e);}}
+    applyAppearance();
+  }
+  function setAp(patch,{persist=true,rerender=false}={}){state.settings.appearance={...getAp(),...patch};applyAppearance();if(persist)save();if(rerender)render();}
+  async function handleBgFile(file){
+    if(!file||!file.type.startsWith('image/')){toast('Please choose an image file.','error');return;}
+    try{
+      const bmp=await createImageBitmap(file),k=Math.min(1,2200/Math.max(bmp.width,bmp.height));
+      const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*k);cv.height=Math.round(bmp.height*k);cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+      const small=document.createElement('canvas');small.width=small.height=48;small.getContext('2d').drawImage(bmp,0,0,48,48);
+      const palette=paletteFromCanvas(small);
+      const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.86));
+      await putBlob('app-bg',blob);
+      state.settings.appearance={...getAp(),bg:'image',mode:'auto',accent:null,autoMatch:true,palette,imgPalette:palette,hasImage:true,dim:palette.lum>.5?30:40};
+      save();await loadBgImage();render();
+      toast(`Theme matched to your image — ${resolveMode(getAp())==='light'?'light':'dark'} mode`);
+    }catch(e){console.error(e);toast('Could not use that image.','error');}
+  }
+  function pickPreset(id){const p=PRESET_BGS.find(x=>x.id===id);if(!p)return;setAp({bg:id,mode:'auto',accent:null,autoMatch:true,palette:{hue:p.hue,sat:.6,lum:p.mode==='light'?.82:.2,neutral:false},dim:p.mode==='light'?20:25,blur:0},{rerender:true});toast(`${p.name} background applied`);}
+  function removeBg(){state.settings.appearance={...getAp(),bg:'none',palette:null,mode:'dark'};state.settings.theme='dark';save();loadBgImage().then(render);toast('Background removed');}
+  function deleteImage(){deleteBlob('app-bg');const A=getAp();state.settings.appearance={...A,hasImage:false,imgPalette:null,...(A.bg==='image'?{bg:'none',palette:null,mode:'dark'}:{})};save();loadBgImage().then(render);toast('Your image was deleted');}
+  function chooseImage(){const A=getAp(),pal=A.imgPalette||(A.bg==='image'?A.palette:null);if((A.hasImage||A.bg==='image')&&pal){setAp({bg:'image',palette:pal,imgPalette:pal,hasImage:true,mode:'auto',accent:null,autoMatch:true});loadBgImage().then(render);}else $('#bgInput').click();}
+
+  // ---- Profile page (full page)
+  function renderProfile(){
+    const pt=`<div class="tabs"><button class="tab-btn ${profileTab==='Overview'?'active':''}" data-profile-tab="Overview">Overview</button><button class="tab-btn ${profileTab==='Lesson Tracker'?'active':''}" data-profile-tab="Lesson Tracker">Lesson Tracker</button></div>`;
+    if(profileTab==='Lesson Tracker')return renderHeading('MY PROFILE','Lesson Tracker','')+pt+studyMetrics()+renderLessons(true);
+    const p=state.profile,today=todayISO(),items=taskItems();
+    const A=state.assignments,done=A.filter(a=>['Completed','Submitted'].includes(a.status)).length,over=A.filter(isOverdue).length;
+    const inprog=A.filter(a=>a.status==='In Progress'&&!isOverdue(a)).length,notStarted=Math.max(0,A.length-done-over-inprog);
+    const pct=A.length?Math.round(done/A.length*100):0;
+    const studies=state.sessions.filter(s=>s.type==='Study'),sDone=studies.filter(s=>s.completed).length;
+    const dueToday=items.filter(t=>t.date===today&&!t.done).length;
+    const tiles=[['module','Active modules',activeModules().length,'#7d98ff'],['assignments','Pending tasks',pendingAssignments().length,'#e7af6b'],['check','Tasks completed',done,'#6fdc9f'],['planner','Study sessions done',sDone,'#4fd0c0'],['notes','Notes',state.notes.length,'#a78cff'],['files','Files & links',state.files.length,'#6aa7ff']];
+    const days=Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);const iso=isoOf(d);const list=studies.filter(s=>s.date===iso);return{iso,l:d.toLocaleDateString('en-US',{weekday:'short'}),done:list.filter(s=>s.completed).length,plan:list.filter(s=>!s.completed).length};});
+    const maxD=Math.max(1,...days.map(d=>d.done+d.plan));
+    const load={};pendingAssignments().forEach(a=>{load[a.moduleId]=(load[a.moduleId]||0)+1;});
+    const loadList=Object.entries(load).sort((a,b)=>b[1]-a[1]).slice(0,6),maxL=Math.max(1,...loadList.map(x=>x[1]));
+    const y=pMonth.getFullYear(),mo=pMonth.getMonth(),first=new Date(y,mo,1),last=new Date(y,mo+1,0),off=(first.getDay()+6)%7;
+    const cells=[];for(let i=0;i<off;i++)cells.push(null);for(let d=1;d<=last.getDate();d++)cells.push(new Date(y,mo,d));
+    const byDate={};items.forEach(t=>(byDate[t.date]=byDate[t.date]||[]).push(t));
+    const cal=cells.map(d=>{if(!d)return '<span class="pc-blank"></span>';const iso=isoOf(d),list=byDate[iso]||[],kinds=[...new Set(list.map(t=>t.kind))].slice(0,3);return `<button class="pc-day ${iso===today?'today':''} ${iso===pSel?'sel':''}" data-p-date="${iso}" aria-label="${fmtDate(iso,{weekday:'long',day:'numeric',month:'long'})}${list.length?`, ${list.length} item${list.length>1?'s':''}`:''}"><span>${d.getDate()}</span><i class="pc-dots">${kinds.map(k=>`<b style="background:${KIND[k].c}"></b>`).join('')}</i></button>`;}).join('');
+    const sel=byDate[pSel]||[];
+    const row=t=>{const canTick=t.kind==='assignment'||t.kind==='study';return `<div class="pt-row ${t.done?'done':''}">${canTick?`<button class="pt-check ${t.done?'on':''}" data-p-toggle="${t.kind}:${t.id}" aria-label="${t.done?'Mark as not done':'Mark as done'}">${t.done?svgi('check',15,2.6):''}</button>`:`<span class="pt-dot" style="background:${KIND[t.kind].c}"></span>`}<div class="pt-main"><strong>${esc(t.title)}</strong><small>${esc(t.sub)}${t.overdue&&!t.done?' · <b class="od">Overdue</b>':''}</small></div><span class="pt-kind" style="--c:${KIND[t.kind].c}">${KIND[t.kind].l}</span></div>`;};
+    const upcoming=items.filter(t=>t.date>=today&&!t.done).slice(0,6);
+    return `${pt}<div class="pf">
+      <section class="pf-hero reveal" style="--i:0"><div class="hero-blob b1"></div><div class="hero-blob b3"></div><div class="hero-grid"></div>
+        <div class="p-avatar big">${avatarInner()}<button class="avatar-edit" data-avatar-upload title="Change profile photo" aria-label="Change profile photo">${svgi('camera',18)}</button></div>
+        <div class="pf-id"><div class="hero-eyebrow"><i class="pulse-dot"></i>MY PROFILE</div><h1>${esc(p.name||'Student')}</h1><p>${esc(p.degree||'')}${p.degree&&p.faculty?' · ':''}${esc(p.faculty||'')}</p><small>${esc(p.university||'')}</small></div>
+        <div class="pf-side"><div class="pf-date"><small>TODAY</small><strong>${fmtDate(today,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</strong><span class="p-due ${dueToday?'has':''}">${dueToday?`${dueToday} item${dueToday>1?'s':''} due today`:'Nothing due today'}</span></div><button class="button button-glass" data-pf-edit>Edit profile</button></div>
+      </section>
+      <div class="p-tiles pf-tiles">${tiles.map(([ic,l,v,c],i)=>`<div class="p-tile reveal" style="--c:${c};--i:${i+1}"><span class="p-tile-ico">${svgi(ic,22)}</span><strong>${v}</strong><small>${l}</small></div>`).join('')}</div>
+      <div class="pf-cols">
+        <div class="pf-col">
+          <section class="p-sec reveal" style="--i:4"><h3>Task progress</h3><div class="p-donut-row"><div class="donut-wrap">${donutSvg([{v:done,c:'#6fdc9f'},{v:inprog,c:'#f3b66b'},{v:notStarted,c:'#7d98ff'},{v:over,c:'#f07e8c'}],Math.max(1,A.length),160,17)}<div class="donut-mid"><strong>${pct}%</strong><small>complete</small></div></div><div class="p-legend">${[['Completed',done,'#6fdc9f'],['In progress',inprog,'#f3b66b'],['Not started',notStarted,'#7d98ff'],['Overdue',over,'#f07e8c']].map(([l,v,c])=>`<div><i style="background:${c}"></i><span>${l}</span><b>${v}</b></div>`).join('')}${A.length?'':'<p class="p-hint">Add assignments to see your progress here.</p>'}</div></div></section>
+          <section class="p-sec reveal" style="--i:5"><h3>Study sessions <small>last 7 days</small></h3><div class="p-bars">${days.map((d,i)=>`<div class="p-bar-col ${d.iso===today?'today':''}"><div class="p-bar-stack">${d.plan?`<div class="p-bar plan" style="height:${d.plan/maxD*100}%;--i:${i}" title="${d.plan} planned"></div>`:''}${d.done?`<div class="p-bar done" style="height:${d.done/maxD*100}%;--i:${i}" title="${d.done} completed"></div>`:''}${!d.plan&&!d.done?'<div class="p-bar zero"></div>':''}</div><span>${d.l}</span></div>`).join('')}</div><div class="p-key"><span><i style="background:#4fd0c0"></i>Completed</span><span><i style="background:#7d98ff"></i>Planned</span></div></section>
+          <section class="p-sec reveal" style="--i:6"><h3>Workload by module <small>pending assignments</small></h3>${loadList.length?`<div class="p-hbars">${loadList.map(([id,n],i)=>`<div class="p-hrow"><span title="${esc(moduleName(id))}">${esc(moduleName(id))}</span><div><em style="width:${n/maxL*100}%;--i:${i};background:${moduleById(id)?.color||'#7d98ff'}"></em></div><b>${n}</b></div>`).join('')}</div>`:'<p class="p-hint">No pending assignments — enjoy the breathing room.</p>'}</section>
+        </div>
+        <div class="pf-col">
+          <section class="p-sec reveal" style="--i:4"><div class="p-sec-head"><h3>Task calendar</h3><div class="pc-nav"><button data-p-prev aria-label="Previous month">‹</button><strong>${pMonth.toLocaleDateString('en-US',{month:'long',year:'numeric'})}</strong><button data-p-next aria-label="Next month">›</button></div></div>
+            <div class="pc-grid">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<span class="pc-name">${d}</span>`).join('')}${cal}</div>
+            <div class="p-key cal">${Object.values(KIND).map(k=>`<span><i style="background:${k.c}"></i>${k.l}</span>`).join('')}</div>
+            <div class="pt-head"><div><strong>${fmtDate(pSel,{weekday:'long',day:'numeric',month:'long'})}</strong><small>${sel.length?`${sel.length} item${sel.length>1?'s':''}`:'Nothing scheduled'}</small></div><button class="button button-secondary" data-p-add>${svgi('plus',16)} Add task</button></div>
+            <div class="pt-list">${sel.map(row).join('')||'<p class="p-hint">No tasks, exams or classes on this day.</p>'}</div></section>
+          <section class="p-sec reveal" style="--i:5"><h3>Coming up</h3>${upcoming.length?`<div class="pt-list">${upcoming.map(t=>`<div class="pt-row"><span class="pt-dot" style="background:${KIND[t.kind].c}"></span><div class="pt-main"><strong>${esc(t.title)}</strong><small>${esc(t.sub)}</small></div><span class="pt-when">${t.date===today?'Today':fmtDate(t.date,{day:'numeric',month:'short'})}</span></div>`).join('')}</div>`:'<p class="p-hint">Your upcoming tasks and exams will appear here.</p>'}</section>
+        </div>
+      </div></div>`;
+  }
+  function bindProfile(){
+    const root=$('.pf');if(!root)return;
+    root.addEventListener('click',e=>{
+      const t=e.target.closest('[data-p-prev],[data-p-next],[data-p-date],[data-p-toggle],[data-p-add],[data-pf-edit]');if(!t)return;
+      if(t.hasAttribute('data-pf-edit')){settingsTab='General';return setPage('settings');}
+      if(t.hasAttribute('data-p-prev')){pMonth=new Date(pMonth.getFullYear(),pMonth.getMonth()-1,1);return render();}
+      if(t.hasAttribute('data-p-next')){pMonth=new Date(pMonth.getFullYear(),pMonth.getMonth()+1,1);return render();}
+      if(t.dataset.pDate){pSel=t.dataset.pDate;return render();}
+      if(t.dataset.pToggle){const [k,id]=t.dataset.pToggle.split(':');
+        if(k==='assignment'){const a=state.assignments.find(x=>x.id===id);if(a)a.status=['Completed','Submitted'].includes(a.status)?'Not Started':'Completed';else{const t=taskList().find(t=>t.id===id);if(t)t.completed=!t.completed;}}
+        else{const s=state.sessions.find(x=>x.id===id);if(s)s.completed=!s.completed;}
+        save();return render();}
+      if(t.hasAttribute('data-p-add'))return openForm('assignment',null,{dueDate:pSel});
+    });
+  }
+
+  // ---- Settings centre
+  const sw=(key,label,desc,on)=>`<label class="st-row"><span class="st-txt"><strong>${label}</strong><small>${desc}</small></span><input type="checkbox" class="switch" data-pref="${key}" ${on?'checked':''}></label>`;
+  const seg=(attr,opts,cur)=>`<div class="seg" role="group">${opts.map(([v,l])=>`<button type="button" class="${String(cur)===String(v)?'on':''}" ${attr}="${v}">${l}</button>`).join('')}</div>`;
+  function renderSettings(){
+    const A=getAp(),P=getPf(),mode=resolveMode(A),tabs=['General','Appearance','Preferences','Data & backup'];
+    const preset=PRESET_BGS.find(p=>p.id===A.bg);
+    const off=A.bg==='none'?'disabled':'',offCls=A.bg==='none'?'off':'';
+    const prow=(t,d,ctl,cls='')=>`<div class="st-row pr ${cls}"><span class="st-txt"><strong>${t}</strong><small>${d}</small></span>${ctl}</div>`;
+    let body='';
+    if(settingsTab==='General'){
+      body=`<div class="st-grid">
+      <section class="st-card wide"><h3>Photos</h3><p>Use your own pictures instead of the letter and the “U”.</p><div class="photo-grid">
+        <div class="photo-item"><div class="ph-prev round">${avatarInner()}</div><div class="ph-txt"><strong>Profile photo</strong><small>Shown in the top bar, sidebar and on your profile page.</small><div class="row-btns"><button class="button button-secondary" data-avatar-upload>${svgi('upload',18)} Upload photo</button><button class="button button-quiet" data-avatar-remove ${state.profile.avatar?'':'disabled'}>Remove</button></div></div></div>
+        <div class="photo-item"><div class="ph-prev">${state.settings.emblem?`<img src="${esc(state.settings.emblem)}" alt="">`:'<span class="ph-u">U</span>'}</div><div class="ph-txt"><strong>Dashboard emblem</strong><small>Shown in the centre of the orbit on your dashboard instead of the “U”.</small><div class="row-btns"><button class="button button-secondary" data-emblem-upload>${svgi('upload',18)} Upload image</button><button class="button button-quiet" data-emblem-remove ${state.settings.emblem?'':'disabled'}>Remove</button></div></div></div></div></section>
+      <section class="st-card"><h3>Personal profile</h3><p>These details appear on your profile page and dashboard.</p><form id="profileForm" class="form-grid"><div class="form-field"><label>Your name</label><input name="name" value="${esc(state.profile.name)}" required></div><div class="form-field"><label>Degree</label><input name="degree" value="${esc(state.profile.degree)}"></div><div class="form-field full"><label>University</label><input name="university" value="${esc(state.profile.university)}"></div><div class="form-field full"><label>Faculty</label><input name="faculty" value="${esc(state.profile.faculty)}"></div><div class="form-field full"><button class="button button-primary">Save profile</button></div></form></section>
+      <section class="st-card"><h3>Start page</h3><p>Choose which page opens when you launch UniDesk.</p><select id="startPage" class="st-select">${[['overview','Dashboard'],['assignments','Assignments'],['calendar','Calendar'],['timetable','Timetable'],['planner','Study Planner'],['notes','My Notes']].map(([v,l])=>`<option value="${v}" ${(state.settings.startPage||'overview')===v?'selected':''}>${l}</option>`).join('')}</select>
+        <h3 style="margin-top:22px">Date &amp; time</h3><p>How the clock in the top bar is shown.</p>${sw('clock24','24-hour clock','Show 18:30 instead of 6:30 PM',P.clock24)}${sw('seconds','Show seconds','Display a ticking seconds counter',P.seconds)}</section>
+      <section class="st-card wide"><h3>Grading scale</h3><p>Enter your own grade-to-grade-point mapping. Example: A=4.0, B+=3.3, B=3.0. GPA uses only released results with a matching grade and entered credits.</p><div class="form-field"><label>Grade points</label><textarea id="gradeScaleInput" placeholder="A=4.0, A-=3.7, B+=3.3, B=3.0">${esc(Object.entries(state.settings.gradeScale||{}).map(([k,v])=>`${k}=${v}`).join(', '))}</textarea></div><div class="setting-actions" style="margin-top:12px"><button class="button button-secondary" id="saveGradeScale">Save grading scale</button><span class="form-help">Leave blank to disable GPA calculation.</span></div></section></div>`;
+    }else if(settingsTab==='Appearance'){
+      const pal=A.palette,sw3=pal&&A.bg!=='none'?[getComputedStyle(document.body).getPropertyValue('--accent'),getComputedStyle(document.body).getPropertyValue('--accent-2')]:null;
+      body=`<div class="st-grid">
+      <section class="st-card"><h3>Theme</h3><p>Pick a look. <b>Auto</b> follows your background image, or your device if there is none.</p><div class="mode-grid">${[['dark','Dark','☾'],['light','Light','☼'],['auto','Auto','◐']].map(([v,l,ic])=>`<button type="button" class="mode-card ${A.mode===v?'on':''}" data-ap-mode="${v}"><span class="mode-prev ${v}"><i></i><i></i><i></i></span><strong>${ic} ${l}</strong></button>`).join('')}</div><p class="st-note">Currently showing <b>${mode}</b> mode.</p></section>
+      <section class="st-card"><h3>Accent colour</h3><p>Used for buttons, highlights and charts.</p><div class="swatches"><button type="button" class="swatch auto ${!A.accent?'on':''}" data-ap-accent="" title="Automatic">Auto</button>${ACCENTS.map(c=>`<button type="button" class="swatch ${A.accent===c?'on':''}" style="--c:${c}" data-ap-accent="${c}" title="${c}" aria-label="Accent ${c}"></button>`).join('')}<label class="swatch custom" title="Custom colour"><input type="color" id="customAccent" value="${A.accent||'#6c8cff'}">+</label></div></section>
+      <section class="st-card wide"><h3>Background</h3><p>Upload your own image, or pick a preset. UniDesk reads the image’s colours and automatically switches the theme, accent colour and surfaces so everything stays readable.</p>
+        <div class="bg-row"><div class="bg-preview" style="${A.bg==='image'&&bgUrl?`background-image:url('${bgUrl}')`:preset?`background:${preset.css}`:''}">${A.bg==='none'?'<span>No background</span>':''}</div>
+        <div class="bg-actions"><input type="file" id="bgInput" accept="image/*" hidden><button class="button button-primary" id="bgUpload">${svgi('upload',18)} Upload image</button>${A.bg!=='none'?'<button class="button button-secondary" id="bgRemove">Remove background</button>':''}
+        ${sw3?`<div class="pal"><small>Detected colours</small><div><i style="background:${sw3[0]}"></i><i style="background:${sw3[1]}"></i><span>${pal.lum>.5?'Bright':'Dark'} image → ${mode} theme</span></div></div>`:''}</div></div>
+        <h4 class="st-sub">Presets</h4><div class="presets">${PRESET_BGS.map(p=>`<button type="button" class="preset ${A.bg===p.id?'on':''}" data-bg-preset="${p.id}" style="background:${p.css}"><span>${p.name}</span></button>`).join('')}</div>
+        ${A.bg!=='none'?`<div class="ranges">
+          <label class="range-row"><span>Dim / lighten <b class="range-val">${A.dim}%</b></span><input type="range" class="range" min="0" max="90" value="${A.dim}" data-ap-range="dim"></label>
+          <label class="range-row"><span>Blur <b class="range-val">${A.blur}px</b></span><input type="range" class="range" min="0" max="24" value="${A.blur}" data-ap-range="blur"></label>
+          <label class="range-row"><span>Card opacity <b class="range-val">${A.glass}%</b></span><input type="range" class="range" min="40" max="100" value="${A.glass}" data-ap-range="glass"></label></div>
+          ${sw('autoMatch','Match colours to background','Tint the theme and accent from the background’s dominant colour',A.autoMatch)}`:''}
+      </section>
+      <section class="st-card"><h3>Text &amp; interface size</h3><p>Make everything larger or smaller.</p>${seg('data-scale',[[90,'Small'],[100,'Default'],[112,'Large'],[125,'Extra large']],A.scale)}</section>
+      <section class="st-card"><h3>Reset</h3><p>Return theme, accent, background and size to the defaults.</p><button class="button button-quiet" id="resetAppearance">Reset appearance</button></section></div>`;
+    }else if(settingsTab==='Preferences'){
+      body=`<div class="st-grid"><section class="st-card wide"><h3>Look &amp; feel</h3><p>Theme, background image and the see-through “glass” dashboard. Changes apply instantly.</p>
+      ${prow('Theme','Dark, Light, or Auto to match your background.',seg('data-ap-mode',[['dark','Dark'],['light','Light'],['auto','Auto']],A.mode))}
+      ${prow('Background','Pick a preset, or use your own image.',seg('data-bg-choice',[['none','None'],...PRESET_BGS.slice(0,4).map(p=>[p.id,p.name]),['image','My image']],A.bg))}
+      ${prow('Your own image','Choose any picture from your computer. It stays on this device only.',`<div class="row-btns"><button class="button button-secondary" id="bgUpload">${svgi('upload',18)} Choose image</button><button class="button button-quiet" id="imgDelete" ${(A.hasImage||A.bg==='image')?'':'disabled'}>Remove</button><input type="file" id="bgInput" accept="image/*" hidden></div>`)}
+      ${prow('Image dimming','Darken (or lighten) your picture so the text stays easy to read.',`<div class="range-ctl"><input type="range" class="range" min="0" max="90" value="${A.dim}" data-ap-range="dim" ${off}><b class="range-val">${A.dim}%</b></div>`,offCls)}
+      ${prow('Glass dashboard','See-through frosted panels over the background image.',`<input type="checkbox" class="switch" data-pref="glassOn" ${A.glassOn!==false?'checked':''}>`)}
+      ${prow('Glass blur','How strongly the background is blurred behind the glass boxes.',`<div class="range-ctl"><input type="range" class="range" min="0" max="40" value="${A.gblur}" data-ap-range="gblur" ${off}><b class="range-val">${A.gblur}px</b></div>`,offCls)}
+      ${prow('Glass frost','Higher makes the boxes less see-through, like frosted glass.',`<div class="range-ctl"><input type="range" class="range" min="30" max="100" value="${A.glass}" data-ap-range="glass" ${off}><b class="range-val">${A.glass}%</b></div>`,offCls)}
+      ${prow('Accent colour','Buttons, highlights and the dashboard banner.',`<div class="swatches sm"><button type="button" class="swatch auto ${!A.accent?'on':''}" data-ap-accent="">Auto</button>${ACCENTS.map(c=>`<button type="button" class="swatch ${A.accent===c?'on':''}" style="--c:${c}" data-ap-accent="${c}" aria-label="Accent ${c}"></button>`).join('')}<label class="swatch custom" title="Custom colour"><input type="color" id="customAccent" value="${A.accent||'#6c8cff'}">+</label></div>`)}
+      ${A.bg==='none'?'<p class="st-note">Choose a background to enable dimming, blur and frost.</p>':''}
+      </section><section class="st-card"><h3>Reminders</h3><p>Get alerted before countdowns, assignment deadlines and exams. Reminders work while UniDesk is open in a browser tab.</p>
+      ${sw('desktop','Desktop notifications','Pop-up alerts from your browser (you will be asked for permission)',getRem().desktop)}
+      <h4 class="st-sub">Remind me</h4><div class="seg multi">${REM_LABEL.map(([k,l])=>`<button type="button" class="${getRem().leads.includes(k)?'on':''}" data-rem-lead="${k}">${l}</button>`).join('')}</div>
+      <div class="row-btns" style="margin-top:18px"><button class="button button-secondary" id="remTest">Send a test reminder</button></div>
+      </section><section class="st-card"><h3>Motion &amp; effects</h3><p>Animations are subtle but you can turn them off any time.</p>${sw('animations','Animations','Moving parts, transitions and chart animations',P.animations)}${sw('particles','Banner particles','Connected dots that follow your pointer on the dashboard',P.particles)}</section>
+      <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
+      <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
+    }else{
+      const arch=state.modules.filter(m=>m.archived);
+      body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a complete backup of your workspace, settings, profile photo, background image and uploaded files.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
+      <section class="st-card"><h3>Restore a backup</h3><p>Restore a complete UniDesk backup, including images and file contents. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
+      <section class="st-card"><h3>Archived modules</h3><p>Restore a module to bring it back into the academic year and semester navigation.</p>${arch.length?arch.map(m=>`<div class="list-row"><div class="list-main"><strong>${esc(m.name)}</strong><small>${yearPath(m.year,m.semester)}</small></div><button class="button button-quiet" data-unarchive-module="${m.id}">Restore</button></div>`).join(''):'<span class="form-help">No archived modules.</span>'}</section>
+      <section class="st-card"><h3>Data &amp; privacy</h3><p>Guest work stays in this browser. Signed-in work and uploaded files are saved privately in Lovable Cloud.</p><div class="tag">LOCAL-FIRST MODE</div><p style="margin-top:16px">Sign in to save your workspace and resources privately in Lovable Cloud.</p><div class="tag">CLOUD SYNC AVAILABLE</div></section></div>`;
+    }
+    return `${renderHeading('MAKE IT YOURS','Settings','Personalise your profile, theme, background and preferences.')}<div class="tabs st-tabs">${tabs.map(t=>`<button class="tab-btn ${settingsTab===t?'active':''}" data-st-tab="${t}">${t}</button>`).join('')}</div>${body}`;
+  }
+  function bindSettings(){
+    const R=$('#pageContent');
+    $$('[data-st-tab]',R).forEach(b=>b.onclick=()=>{settingsTab=b.dataset.stTab;render();});
+    $$('[data-ap-mode]',R).forEach(b=>b.onclick=()=>{setAp({mode:b.dataset.apMode},{rerender:true});if(b.dataset.apMode!=='auto')state.settings.theme=b.dataset.apMode;save();});
+    $$('[data-ap-accent]',R).forEach(b=>b.onclick=()=>setAp({accent:b.dataset.apAccent||null},{rerender:true}));
+    const ca=$('#customAccent',R);if(ca){ca.oninput=()=>setAp({accent:ca.value},{persist:false});ca.onchange=()=>{save();render();};}
+    const up=$('#bgUpload',R);if(up)up.onclick=()=>$('#bgInput').click();
+    const bi=$('#bgInput',R);if(bi)bi.onchange=()=>{handleBgFile(bi.files[0]);bi.value='';};
+    const rm=$('#bgRemove',R);if(rm)rm.onclick=removeBg;
+    const idl=$('#imgDelete',R);if(idl)idl.onclick=deleteImage;
+    $$('[data-bg-choice]',R).forEach(b=>b.onclick=()=>{const v=b.dataset.bgChoice;if(v==='none')removeBg();else if(v==='image')chooseImage();else pickPreset(v);});
+    $$('[data-bg-preset]',R).forEach(b=>b.onclick=()=>pickPreset(b.dataset.bgPreset));
+    $$('[data-ap-range]',R).forEach(r=>{r.oninput=()=>{setAp({[r.dataset.apRange]:Number(r.value)},{persist:false});r.parentElement.querySelector('.range-val').textContent=r.value+(['blur','gblur'].includes(r.dataset.apRange)?'px':'%');};r.onchange=save;});
+    $$('[data-scale]',R).forEach(b=>b.onclick=()=>setAp({scale:Number(b.dataset.scale)},{rerender:true}));
+    const rA=$('#resetAppearance',R);if(rA)rA.onclick=()=>{deleteBlob('app-bg');state.settings.appearance={...APDEF};state.settings.theme='dark';save();loadBgImage().then(render);toast('Appearance reset');};
+    const rP=$('#resetPrefs',R);if(rP)rP.onclick=()=>{state.settings.prefs={...PFDEF};save();applyAppearance();render();toast('Preferences reset');};
+    $$('[data-pref]',R).forEach(c=>c.onchange=()=>{const k=c.dataset.pref;if(k==='desktop'){if(c.checked)enableDesktop().then(ok=>{if(!ok)c.checked=false;});else{state.settings.reminders={...getRem(),desktop:false};save();}return;}if(k==='autoMatch'){setAp({autoMatch:c.checked},{rerender:true});return;}if(k==='glassOn'){setAp({glassOn:c.checked});return;}state.settings.prefs={...getPf(),[k]:c.checked};save();applyAppearance();tickClock();});
+    $$('[data-rem-lead]',R).forEach(b=>b.onclick=()=>{const R0=getRem(),k=b.dataset.remLead,has=R0.leads.includes(k);state.settings.reminders={...R0,leads:has?R0.leads.filter(x=>x!==k):[...R0.leads,k]};b.classList.toggle('on',!has);save();});
+    const rt=$('#remTest',R);if(rt)rt.onclick=()=>notify({key:'test',src:'countdown',title:'Test reminder',moduleId:''},3600000);
+    const sp=$('#startPage',R);if(sp)sp.onchange=()=>{state.settings.startPage=sp.value;save();toast('Start page saved');};
+  }
+  $('#profileBtn').onclick=()=>setPage('profile');$('#profileMini').onclick=()=>setPage('profile');
+
+  // ---------- Dashboard effects (count-up, typewriter, particle constellation)
+  function startOverviewFx(fresh){
+    const cleanups=[],reduce=reduceMotion();
+    // count-up numbers (one shared animation loop)
+    const counters=[];
+    $$('[data-count]').forEach(el=>{const end=Number(el.dataset.count)||0;if(!fresh||reduce||!end){el.textContent=end;return;}el.textContent='0';counters.push([el,end]);});
+    if(counters.length){const t0=performance.now(),dur=900;let raf;const step=now=>{const k=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-k,3);for(const [el,end] of counters)el.textContent=Math.round(end*e);if(k<1)raf=requestAnimationFrame(step);};raf=requestAnimationFrame(step);cleanups.push(()=>cancelAnimationFrame(raf));}
+    // typewriter tagline
+    const tt=$('#typeText');
+    if(tt){
+      const phrases=['Make every study session count.','Your modules, materials and momentum — together.','Small, focused sessions build big results.','One organised space for your whole degree.'];
+      if(reduce){tt.textContent=phrases[0];}
+      else{let pi=0,ci=0,del=false,timer;const tick=()=>{const ph=phrases[pi];ci+=del?-1:1;tt.textContent=ph.slice(0,ci);let d=del?24:52;if(!del&&ci===ph.length){d=2400;del=true;}else if(del&&ci===0){del=false;pi=(pi+1)%phrases.length;d=450;}timer=setTimeout(tick,d);};timer=setTimeout(tick,500);cleanups.push(()=>clearTimeout(timer));}
+    }
+    // particle constellation reacting to the pointer
+    const canvas=$('#heroFx');
+    if(canvas&&!reduce&&getPf().particles){
+      const host=canvas.parentElement,ctx=canvas.getContext('2d');let w=0,h=0,parts=[],raf,visible=true;const mouse={x:-999,y:-999};
+      const resize=()=>{const dpr=Math.min(1.25,window.devicePixelRatio||1);w=host.clientWidth;h=host.clientHeight;canvas.width=w*dpr;canvas.height=h*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);const n=Math.min(44,Math.max(18,Math.round(w*h/16000)));parts=Array.from({length:n},()=>({x:Math.random()*w,y:Math.random()*h,vx:(Math.random()-.5)*.4,vy:(Math.random()-.5)*.4,r:Math.random()*1.7+.7}));};
+      let last=0;
+      const draw=now=>{raf=requestAnimationFrame(draw);if(!visible||document.hidden||now-last<33)return;last=now;ctx.clearRect(0,0,w,h);
+        for(const p of parts){p.x+=p.vx*2;p.y+=p.vy*2;if(p.x<0||p.x>w)p.vx*=-1;if(p.y<0||p.y>h)p.vy*=-1;const dx=mouse.x-p.x,dy=mouse.y-p.y;if(dx*dx+dy*dy<25600){p.x+=dx*.007;p.y+=dy*.007;}}
+        ctx.fillStyle='rgba(176,194,255,.85)';ctx.beginPath();
+        for(const a of parts){ctx.moveTo(a.x+a.r,a.y);ctx.arc(a.x,a.y,a.r,0,6.283);}
+        ctx.fill();ctx.lineWidth=1;
+        for(let i=0;i<parts.length;i++){const a=parts[i];
+          for(let j=i+1;j<parts.length;j++){const b=parts[j],dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy;if(d2<13225){const k=1-Math.sqrt(d2)/115;ctx.strokeStyle=`rgba(150,172,255,${(k*.34).toFixed(2)})`;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}}
+          const mx=a.x-mouse.x,my=a.y-mouse.y,m2=mx*mx+my*my;if(m2<22500){ctx.strokeStyle=`rgba(120,235,225,${((1-Math.sqrt(m2)/150)*.6).toFixed(2)})`;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(mouse.x,mouse.y);ctx.stroke();}}};
+      const onMove=e=>{const r=host.getBoundingClientRect();mouse.x=e.clientX-r.left;mouse.y=e.clientY-r.top;},onLeave=()=>{mouse.x=mouse.y=-999;};
+      const ro=new ResizeObserver(resize),io=new IntersectionObserver(en=>{visible=en[0].isIntersecting;});
+      ro.observe(host);io.observe(host);resize();host.addEventListener('pointermove',onMove);host.addEventListener('pointerleave',onLeave);raf=requestAnimationFrame(draw);
+      cleanups.push(()=>{cancelAnimationFrame(raf);ro.disconnect();io.disconnect();host.removeEventListener('pointermove',onMove);host.removeEventListener('pointerleave',onLeave);});
+    }
+    return ()=>cleanups.forEach(f=>f());
+  }
+  function enhancePage(){
+    const fresh=freshNav;freshNav=false;
+    stopFx();stopFx=()=>{};
+    bindStudy();
+    $('#pageContent').classList.toggle('no-anim',!fresh);
+    if(page==='overview')stopFx=startOverviewFx(fresh);
+    const sb=$('#sbName');if(sb){sb.textContent=state.profile.name||'Student';$('#sbMeta').textContent=[state.profile.degree,state.profile.faculty].filter(Boolean).join(' · ');}
+    $('#sbAvatar').innerHTML=avatarInner();$('#profileBtn').innerHTML=avatarInner();updateCountdowns();updateBell();
+    if(page==='settings')bindSettings();if(page==='profile')bindProfile();
+  }
+  let spotEl=null,spotEv=null,spotRaf=0;
+  document.addEventListener('pointermove',e=>{const el=e.target.closest?.('.spot');if(!el)return;spotEl=el;spotEv=e;if(spotRaf)return;spotRaf=requestAnimationFrame(()=>{spotRaf=0;const r=spotEl.getBoundingClientRect();spotEl.style.setProperty('--mx',(spotEv.clientX-r.left)+'px');spotEl.style.setProperty('--my',(spotEv.clientY-r.top)+'px');});},{passive:true});
+
+
+  // Pause decorative animations while the window is hidden or unfocused (saves CPU/GPU)
+  const setIdle=()=>document.body.classList.toggle('app-idle',document.hidden||!document.hasFocus());
+  document.addEventListener('visibilitychange',setIdle);window.addEventListener('blur',setIdle);window.addEventListener('focus',setIdle);
+  // ---------- Navigation click handler (attached ONCE)
+  // Any element with a data-page attribute (sidebar items, "View all" links, dashboard buttons...)
+  // opens that page. Using one document-level listener means it keeps working after every
+  // re-render and can never be attached twice.
+  document.addEventListener('click',e=>{const b=e.target.closest('[data-page]');if(b&&!b.disabled)setPage(b.dataset.page);});
+
+  // ---------- Logo → dashboard
+  const goHome=()=>{setPage('overview');};
+  $('#brandHome').addEventListener('click',e=>{if(e.target.closest('#sidebarClose,#sidebarCollapse'))return;goHome();});
+  $('#brandHome').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();goHome();}});
+  $('#quickAdd').onclick=openQuickAdd;
+  $('#themeToggle').innerHTML=svgi(state.settings.theme==='light'?'moon':'sun',20);
+  document.addEventListener('keydown',e=>{
+    if($('.qa-modal')&&/^[1-8]$/.test(e.key)&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();pickQuick(QA[Number(e.key)-1][0]);}
+  });
+
+
+
+  /* =====================================================================
+     v5 — photos, sidebar collapse, countdowns
+     ===================================================================== */
+  // ---- photo helpers (profile photo + dashboard emblem)
+  async function squareDataUrl(file,size,type){
+    const bmp=await createImageBitmap(file),s=Math.min(bmp.width,bmp.height),cv=document.createElement('canvas');
+    cv.width=cv.height=size;cv.getContext('2d').drawImage(bmp,(bmp.width-s)/2,(bmp.height-s)/2,s,s,0,0,size,size);
+    let u=cv.toDataURL(type,.9);if(type==='image/webp'&&!u.startsWith('data:image/webp'))u=cv.toDataURL('image/png');return u;
+  }
+  const avatarInner=()=>state.profile.avatar?`<img src="${esc(state.profile.avatar)}" alt="">`:esc(initials(state.profile.name));
+  $('#avatarInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.profile.avatar=await squareDataUrl(f,320,'image/jpeg');save();render();toast('Profile photo updated');}catch(err){toast('Could not use that image.','error');}};
+  $('#emblemInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.settings.emblem=await squareDataUrl(f,360,'image/webp');save();render();toast('Dashboard emblem updated');}catch(err){toast('Could not use that image.','error');}};
+  document.addEventListener('click',e=>{
+    if(e.target.closest('[data-avatar-upload]'))return $('#avatarInput').click();
+    if(e.target.closest('[data-emblem-upload]'))return $('#emblemInput').click();
+    if(e.target.closest('[data-avatar-remove]')){delete state.profile.avatar;save();render();return toast('Profile photo removed');}
+    if(e.target.closest('[data-emblem-remove]')){delete state.settings.emblem;save();render();return toast('Dashboard emblem removed');}
+  });
+
+  // ---- collapsible sidebar with hover labels
+  const navTip=document.createElement('div');navTip.className='nav-tip';$('#sidebar').append(navTip);
+  function applySidebar(){document.body.classList.toggle('sb-collapsed',!!state.settings.sidebarCollapsed);const b=$('#sidebarCollapse');if(b){const c=!!state.settings.sidebarCollapsed;b.title=c?'Expand menu (Ctrl+B)':'Collapse menu (Ctrl+B)';b.setAttribute('aria-label',b.title);b.setAttribute('aria-expanded',String(!c));}navTip.classList.remove('show');}
+  function toggleSidebar(force){state.settings.sidebarCollapsed=typeof force==='boolean'?force:!state.settings.sidebarCollapsed;save();applySidebar();}
+  function showTip(el){
+    if(!document.body.classList.contains('sb-collapsed')||window.innerWidth<=760){return;}
+    const sb=$('#sidebar'),sr=sb.getBoundingClientRect(),r=el.getBoundingClientRect(),z=(sr.width/sb.offsetWidth)||1;
+    navTip.textContent=el.dataset.tip;navTip.style.top=((r.top-sr.top+r.height/2)/z)+'px';navTip.classList.add('show');
+  }
+  $('#sidebar').addEventListener('mouseover',e=>{const el=e.target.closest('[data-tip]');if(el)showTip(el);else navTip.classList.remove('show');});
+  $('#sidebar').addEventListener('mouseleave',()=>navTip.classList.remove('show'));
+  $('#sidebar').addEventListener('focusin',e=>{const el=e.target.closest('[data-tip]');if(el)showTip(el);});
+  $('#sidebar').addEventListener('focusout',()=>navTip.classList.remove('show'));
+  $('.sidebar-scroll').addEventListener('scroll',()=>navTip.classList.remove('show'),{passive:true});
+  $('#sidebarCollapse').onclick=e=>{e.stopPropagation();toggleSidebar();};
+  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='b'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();toggleSidebar();}});
+
+  // ---- countdowns: custom + every assignment deadline + exams, all in one live list
+  const CD_SRC={countdown:{l:'Countdown'},assignment:{l:'Assignment'},exam:{l:'Exam'},studyTask:{l:'Study task'},event:{l:'Event'},study:{l:'Study session'}};
+  let cdFilter='All';
+  const cdTarget=it=>new Date(`${it.date}T${it.time||(it.src==='assignment'?'23:59':'00:00')}:00`);
+  const cdWhen=it=>`${fmtDate(it.date,{weekday:'long',day:'numeric',month:'short',year:'numeric'})}${it.time?' · '+new Date('2000-01-01T'+it.time).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):''}`;
+  function cdItems(){
+    const out=[];
+    state.countdowns.forEach(c=>{if(c.date)out.push({key:'c:'+c.id,src:'countdown',id:c.id,title:c.title,date:c.date,time:c.time||'',moduleId:c.moduleId||'',color:c.color||'#7d98ff',note:c.note||''});});
+    state.assignments.forEach(a=>{if(a.dueDate&&!['Completed','Submitted'].includes(a.status))out.push({key:'a:'+a.id,src:'assignment',id:a.id,title:a.title,date:a.dueDate,time:'',moduleId:a.moduleId||'',color:'#e7af6b',note:''});});
+    state.exams.forEach(e=>{if(e.date)out.push({key:'e:'+e.id,src:'exam',id:e.id,title:e.name,date:e.date,time:e.time||'',moduleId:e.moduleId||'',color:'#b194ff',note:''});});
+    taskList().filter(t=>t.deadline&&!t.completed).forEach(t=>out.push({key:'t:'+t.id,src:'studyTask',id:t.id,title:t.title,date:t.deadline,time:'23:59',moduleId:t.moduleId,color:'var(--accent)',note:t.notes||''}));
+    state.events.filter(t=>t.date).forEach(t=>out.push({key:'v:'+t.id,src:'event',id:t.id,title:t.title,date:t.date,time:t.startTime||'',moduleId:t.moduleId,color:'var(--accent)',note:t.description||''}));
+    state.sessions.filter(t=>t.date&&!t.completed).forEach(t=>out.push({key:'s:'+t.id,src:'study',id:t.id,title:t.title,date:t.date,time:t.startTime||'',moduleId:t.moduleId,color:'var(--accent)',note:t.notes||''}));
+    return out;
+  }
+  function cdSplit(items){const now=Date.now(),t=i=>cdTarget(i).getTime();return{up:items.filter(i=>t(i)>=now).sort((a,b)=>t(a)-t(b)),past:items.filter(i=>t(i)<now).sort((a,b)=>t(b)-t(a))};}
+  const modChip=it=>{const m=it.moduleId&&moduleById(it.moduleId);return m?`<span class="cd-mod" style="--m:${esc(m.color||'#7d98ff')}">${esc(m.name)}</span>`:'<span class="cd-mod common">Common</span>';};
+  function cdBoxes(){return [['d','DAYS'],['h','HRS'],['m','MIN'],['s','SEC']].map(([u,l])=>`<div class="cd-box"><strong data-u="${u}">00</strong><small>${l}</small></div>`).join('');}
+  function cdCard(it,mode){
+    const mini=mode==='mini',feat=mode==='feature';
+    const acts=mini?'':it.src==='countdown'?`<button data-cd-edit="countdown:${it.id}" title="Edit" aria-label="Edit countdown">${svgi('edit',17)}</button><button data-delete="countdown:${it.id}" title="Delete" aria-label="Delete countdown">${svgi('trash',17)}</button>`:it.src==='assignment'?`<button data-cd-done="${it.id}" title="Mark as done" aria-label="Mark assignment as done">${svgi('check',17)}</button><button data-cd-edit="assignment:${it.id}" title="Edit assignment" aria-label="Edit assignment">${svgi('edit',17)}</button>`:`<button data-cd-edit="${it.src}:${it.id}" title="Edit ${it.src}" aria-label="Edit ${it.src}">${svgi('edit',17)}</button>`;
+    return `<article class="cd-card spot ${mini?'mini':''} ${feat?'feature':''}" style="--c:${esc(it.color)}" data-cd="${cdTarget(it).getTime()}"><div class="cd-head"><div class="cd-title"><div class="cd-tags"><span class="cd-src">${CD_SRC[it.src].l}</span>${modChip(it)}${feat?'<span class="cd-next">NEXT UP</span>':''}</div><h3>${esc(it.title)}</h3><small>${cdWhen(it)}</small></div>${acts?`<div class="cd-actions">${acts}</div>`:''}</div><div class="cd-boxes">${cdBoxes()}</div><div class="cd-foot" data-u="foot">&nbsp;</div><button class="button button-secondary cd-go" data-cd-go="${it.src}:${it.id}">Open ${it.src==='assignment'?'assignment':it.src==='exam'?'exam':it.src==='studyTask'?'task':it.src==='study'?'session':'event'} ↗</button>${!mini&&it.note?`<p class="cd-note">${esc(it.note)}</p>`:''}</article>`;
+  }
+  function cdFiltered(items){return items.filter(i=>cdFilter==='All'||(cdFilter==='Custom'&&i.src==='countdown')||(cdFilter==='Assignments'&&i.src==='assignment')||(cdFilter==='Exams'&&i.src==='exam')||(cdFilter==='Common'&&!i.moduleId));}
+  function cdGrid(items,empty){
+    const {up,past}=cdSplit(items);
+    if(!up.length&&!past.length)return empty;
+    return `${up.length?`<div class="cd-grid">${up.map((i,k)=>cdCard(i,k===0?'feature':'')).join('')}</div>`:'<p class="p-hint" style="margin:0 0 18px">Nothing coming up — you are all caught up.</p>'}${past.length?`<h2 class="cd-sub">Passed &amp; overdue</h2><div class="cd-grid past">${past.map(i=>cdCard(i)).join('')}</div>`:''}`;
+  }
+  function renderCountdowns(){
+    const all=cdItems(),{up}=cdSplit(all),week=up.filter(i=>cdTarget(i)-Date.now()<7*864e5).length;
+    const chips=['All','Custom','Assignments','Exams','Common'];
+    return `${renderHeading('COUNT THE DAYS','Countdowns','Every countdown, assignment deadline and exam across all your modules — soonest first.',`<button class="button button-primary" data-add="countdown" data-module-id="">${svgi('plus',18)} New countdown</button>`)}
+    <div class="cd-stats"><span><b>${up.length}</b> upcoming</span><span><b>${week}</b> in the next 7 days</span><span><b>${state.countdowns.filter(c=>!c.moduleId).length}</b> common</span></div>
+    <div class="filter-row cd-filters">${chips.map(c=>`<button class="filter-chip ${cdFilter===c?'active':''}" data-cd-filter="${c}">${c}</button>`).join('')}</div>
+    ${cdGrid(cdFiltered(all),`<div class="empty-card"><div><div class="empty-symbol">${svgi('timer',22)}</div><h3>Nothing to count down to</h3><p>Add a countdown for an exam, results day or any event. Assignments with deadlines appear here automatically.</p><button class="button button-primary" data-add="countdown" data-module-id="">${svgi('plus',18)} Start a countdown</button></div></div>`)}`;
+  }
+  function renderModuleCountdowns(m){
+    const items=cdItems().filter(i=>i.moduleId===m.id);
+    return `<div class="cd-module-head"><div><div class="panel-title">Countdowns for ${esc(m.name)}</div><div class="panel-subtitle">Your own countdowns plus this module’s assignment deadlines and exams.</div></div><button class="button button-primary" data-add="countdown" data-module-id="${m.id}">${svgi('plus',18)} New countdown</button></div>${cdGrid(items,`<div class="empty-card"><div><div class="empty-symbol">${svgi('timer',22)}</div><h3>No countdowns for this module yet</h3><p>Add one for a test, practical or presentation. Assignment deadlines added to this module appear here automatically.</p><button class="button button-primary" data-add="countdown" data-module-id="${m.id}">${svgi('plus',18)} Start a countdown</button></div></div>`)}`;
+  }
+  function renderCountdownPanel(){
+    const up=cdSplit(cdItems()).up.slice(0,3);
+    return `<section class="panel spot reveal" style="--i:7;margin-top:16px"><div class="panel-head"><div><div class="panel-title">Countdowns</div><div class="panel-subtitle">What is coming up next, across every module</div></div><button class="text-link" data-page="countdowns">All countdowns ↗</button></div>${up.length?`<div class="cd-minis">${up.map(i=>cdCard(i,'mini')).join('')}</div>`:emptyState('No countdowns running','Add a countdown, or an assignment with a deadline, and it shows up here.',`<button class="button button-secondary" data-add="countdown" data-module-id="">＋ New countdown</button>`)}</section>`;
+  }
+  const relText=ms=>{const a=Math.abs(ms),m=Math.round(a/60000),h=Math.round(m/60),d=Math.round(m/1440);const s=m<1?'under a minute':m<60?`${m} min`:m<1440?`${h} hr${h===1?'':'s'}`:`${d} day${d===1?'':'s'}`;return ms>=0?`in ${s}`:`${s} ago`;};
+  function heroNextHtml(){
+    const n=cdSplit(cdItems()).up[0];if(!n)return '<small>NEXT UP</small><strong>All clear</strong><span>Nothing coming up</span>';
+    const m=n.moduleId&&moduleById(n.moduleId);const t=n.title.length>22?n.title.slice(0,21)+'…':n.title;
+    return `<small>NEXT UP</small><strong>${esc(t)}</strong><span>${esc(m?m.name:'Common')} · ${relText(cdTarget(n)-Date.now())}</span><button class="button button-secondary" data-cd-go="${n.src}:${n.id}">Open ${n.src==='assignment'?'assignment':n.src==='exam'?'exam':'event'} ↗</button>`;
+  }
+  function updateCountdowns(){
+    const now=Date.now(),p=n=>String(n).padStart(2,'0');
+    $$('[data-cd]').forEach(el=>{
+      const t=Number(el.dataset.cd),diff=t-now,set=(u,v)=>{const n=el.querySelector(`[data-u="${u}"]`);if(n&&n.textContent!==v)n.textContent=v;};
+      if(diff>0){const s=Math.floor(diff/1000);set('d',p(Math.floor(s/86400)));set('h',p(Math.floor(s%86400/3600)));set('m',p(Math.floor(s%3600/60)));set('s',p(s%60));el.classList.remove('passed');}
+      else{['d','h','m','s'].forEach(u=>set(u,'00'));el.classList.add('passed');}
+      const tg=new Date(t),a=new Date(tg.getFullYear(),tg.getMonth(),tg.getDate()),n0=new Date(),b=new Date(n0.getFullYear(),n0.getMonth(),n0.getDate()),days=Math.round((a-b)/864e5);
+      const isA=el.querySelector('.cd-src')?.textContent==='Assignment';
+      const foot=diff>0?(days===0?(isA?'Due today':'Arrives today'):days===1?(isA?'Due tomorrow':'Arrives tomorrow'):`${isA?'Due':'Arrives'} in ${days} days`):(days===0?(isA?'Deadline passed today':'Arrived today'):days===-1?(isA?'Overdue since yesterday':'Passed yesterday'):`${isA?'Overdue by':'Passed'} ${-days} days${isA?'':' ago'}`);
+      set('foot',foot);
+    });
+  }
+  setInterval(updateCountdowns,1000);
+
+  // ---- reminders: in-app alerts, desktop notifications and the bell
+  const REM_LEADS={'10m':600000,'1h':3600000,'1d':86400000,'1w':604800000,'0':0};
+  const REM_LABEL=[['1w','1 week before'],['1d','1 day before'],['1h','1 hour before'],['10m','10 minutes before'],['0','When it arrives']];
+  const getRem=()=>({desktop:false,leads:['1d','1h','0'],...(state.settings.reminders||{})});
+  function notify(it,diff){
+    const m=it.moduleId&&moduleById(it.moduleId),msg=diff<=0?`${it.title} has arrived`:`${it.title} — ${relText(diff)}`;
+    toast(`🔔 ${msg}`);
+    if(getRem().desktop&&'Notification' in window&&Notification.permission==='granted'){try{new Notification(`UniDesk · ${CD_SRC[it.src].l}`,{body:`${msg}\n${m?m.name:'Common'}`,tag:it.key,icon:document.querySelector('link[rel=icon]')?.href});}catch(e){}}
+    updateBell();
+  }
+  function checkReminders(){
+    const R=getRem(),now=Date.now(),s=state.settings;s.remSeen=s.remSeen||{};s.remFired=s.remFired||{};let dirty=false;
+    const leads=R.leads.filter(k=>k in REM_LEADS).map(k=>[k,REM_LEADS[k]]);
+    cdItems().forEach(it=>{
+      if(it.src==='exam'&&state.exams.some(x=>x.id===it.id&&x.source==='timetable'))return; // v8: handled by exam-rules reminders
+      const t=cdTarget(it).getTime();if(t<now-3600000)return;
+      if(!s.remSeen[it.key]){s.remSeen[it.key]=1;leads.forEach(([k,ms])=>{if(t-ms<=now)s.remFired[it.key+'|'+k]=1;});dirty=true;return;}
+      const due=leads.filter(([k,ms])=>t-ms<=now&&!s.remFired[it.key+'|'+k]);
+      if(due.length){due.forEach(([k])=>{s.remFired[it.key+'|'+k]=1;});notify(it,t-now);dirty=true;}
+    });
+    if(dirty)save();
+  }
+  setInterval(checkReminders,20000);
+  const notifPanel=document.createElement('div');notifPanel.className='notif-panel';notifPanel.id='notifPanel';notifPanel.hidden=true;document.body.append(notifPanel);
+  function reminderList(){const now=Date.now();return cdItems().map(it=>({it,t:cdTarget(it).getTime()})).filter(x=>(x.t>=now&&x.t-now<=7*864e5)||(x.it.src==='assignment'&&x.t<now)).sort((a,b)=>a.t-b.t).slice(0,10);}
+  function updateBell(){const now=Date.now(),n=reminderList().filter(x=>x.t-now<864e5).length,dot=$('#notificationsBtn i');if(dot){dot.style.display=n?'':'none';}$('#notificationsBtn').title=n?`${n} reminder${n>1?'s':''} due soon`:'No urgent reminders';}
+  function renderNotifPanel(){
+    const now=Date.now(),list=reminderList(),canAsk='Notification' in window&&Notification.permission==='default'&&!getRem().desktop;
+    notifPanel.innerHTML=`<div class="np-head"><strong>Reminders</strong><button class="icon-btn" data-np-close aria-label="Close">${svgi('x',18)}</button></div><div class="np-list">${list.length?list.map(({it,t})=>`<button class="np-row ${t<now?'late':t-now<864e5?'soon':''}" data-np-go="${it.src}"><i style="background:${esc(it.color)}"></i><span class="np-txt"><strong>${esc(it.title)}</strong><small>${CD_SRC[it.src].l} · ${it.moduleId&&moduleById(it.moduleId)?esc(moduleName(it.moduleId)):'Common'}</small></span><span class="np-when">${t<now?(it.src==='assignment'?'Overdue':'Passed'):relText(t-now)}</span></button>`).join(''):'<p class="np-empty">You’re all caught up — nothing due in the next 7 days.</p>'}</div><div class="np-foot">${canAsk?'<button class="button button-secondary" data-np-enable>Turn on desktop alerts</button>':''}<button class="text-link" data-np-rem>Reminders ↗</button><button class="text-link" data-np-all>Countdowns ↗</button></div>`;
+  }
+  function toggleNotif(force){const open=typeof force==='boolean'?force:notifPanel.hidden;if(open){renderNotifPanel();notifPanel.hidden=false;}else notifPanel.hidden=true;}
+  notifPanel.addEventListener('click',e=>{
+    if(e.target.closest('[data-np-close]'))return toggleNotif(false);
+    if(e.target.closest('[data-np-all]')){toggleNotif(false);return setPage('countdowns');}
+    if(e.target.closest('[data-np-rem]')){toggleNotif(false);return setPage('reminders');}
+    const g=e.target.closest('[data-np-go]');if(g){toggleNotif(false);return setPage(g.dataset.npGo==='assignment'?'assignments':g.dataset.npGo==='exam'?'exams':'countdowns');}
+    if(e.target.closest('[data-np-enable]'))enableDesktop().then(()=>renderNotifPanel());
+  });
+  document.addEventListener('click',e=>{if(!notifPanel.hidden&&!e.target.closest('#notifPanel,#notificationsBtn'))toggleNotif(false);});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!notifPanel.hidden)toggleNotif(false);});
+  $('#notificationsBtn').onclick=e=>{e.stopPropagation();toggleNotif();};
+  async function enableDesktop(){
+    if(!('Notification' in window)){toast('This browser does not support desktop notifications.','error');return false;}
+    let p=Notification.permission;if(p==='default')p=await Notification.requestPermission();
+    if(p==='granted'){state.settings.reminders={...getRem(),desktop:true};save();toast('Desktop alerts are on');return true;}
+    state.settings.reminders={...getRem(),desktop:false};save();toast('Desktop alerts were blocked — allow notifications for this site in your browser.','error');return false;
+  }
+
+
+  /* =====================================================================
+     EXAM TIMETABLE  +  NOTIFICATIONS & REMINDERS                (added in v8)
+     ---------------------------------------------------------------------
+     WHAT THIS BLOCK DOES, in the order it appears
+       1. Alarm SOUND engine      built-in tones + the student's own audio file
+       2. ALERT engine            one place that shows a toast, a Windows
+                                  notification, plays the sound and logs it
+       3. EXAM TIMETABLE          upload a PDF -> analyse -> list of exams ->
+                                  per-exam toggle ("I sit this exam")
+       4. Exams page tabs         "Results" (the old page) | "Timetable" (new)
+       5. Notifications & Reminders page (alarms, sound, exam reminders, log)
+       6. The scheduler           runs every 15 s and fires what is due
+
+     WHERE THE DATA LIVES  (everything is saved in `state`, so the existing
+     backup/restore already carries it):
+       state.examTimetable   { fileId, fileName, pages, uploadedAt, entries[], warnings[] }
+       state.alarms          [{ id, title, time, date, repeat[], enabled, note }]
+       state.alertLog        the last 50 alerts (newest first)
+       state.settings.alarm        { sound, volume, customName }
+       state.settings.examRem      { enabled, sound, leads{} }
+       state.settings.alertFired   keys of alerts already shown (so none repeat)
+       state.settings.alarmSnooze  { alarmId: timestamp } snoozed alarms
+       IndexedDB blobs       'timetable-pdf' (the PDF) and 'alarm-sound' (the
+                             custom sound) - allLocalBlobs() in the backup code
+                             already exports every blob, so nothing else is needed.
+
+     PURE LOGIC LIVES IN SEPARATE FILES (easy to test and change):
+       timetable-parser.js   PDF text -> exam entries
+       exam-rules.js         exam status, "all exams over", reminder plan
+       alarm-rules.js        when does an alarm ring
+       pdf-reader.js         reads the PDF with the bundled pdf.js
+     ===================================================================== */
+
+  const TT_BLOB_ID = 'timetable-pdf';     // IndexedDB id of the uploaded timetable PDF
+  const ALARM_BLOB_ID = 'alarm-sound';    // IndexedDB id of the custom alarm sound
+  let ttBusy = '';                        // message shown while a PDF is being analysed
+  let ttError = '';                       // last import error (shown on the Timetable tab)
+  let ttShowAll = false;                  // false = only subjects that match the student's modules; true = every subject in the PDF
+  let ttQuery = '';                       // text typed in the search box of the Timetable tab
+
+  /* ---------- tiny accessors with safe defaults ---------- */
+  const ttEntries = () => state.examTimetable?.entries || [];
+  const getAlarmCfg = () => ({ sound: 'chime', volume: 0.8, customName: '', ...(state.settings.alarm || {}) });
+  const getExamRem = () => ({ enabled: true, sound: true, ...(state.settings.examRem || {}), leads: { ...defaultExamLeads(), ...(state.settings.examRem?.leads || {}) } });
+  const clock12 = (hhmm) => (hhmm ? new Date(`2000-01-01T${hhmm}:00`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '—');
+  const bytesText = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  const stamp = (ms) => new Date(ms).toLocaleString('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+  /* =====================================================================
+     1. SOUND ENGINE
+     Built-in sounds are SYNTHESISED with the Web Audio API (no audio files
+     to ship). A custom sound is an audio file the student picked; it is kept
+     in IndexedDB under ALARM_BLOB_ID.
+     ===================================================================== */
+  let audioCtx = null;
+  const liveSounds = new Set();           // handles of sounds that are playing, so they can all be stopped
+
+  /** One shared AudioContext (browsers allow only a few). */
+  function getAudioCtx() {
+    if (!audioCtx) { const A = window.AudioContext || window.webkitAudioContext; if (!A) return null; audioCtx = new A(); }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    return audioCtx;
+  }
+
+  /** Schedule one soft note: quick fade-in, slow fade-out. */
+  function tone(ctx, out, { freq, start, dur, type = 'sine', gain = 0.25 }) {
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = type; osc.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(gain, start + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(g); g.connect(out);
+    osc.start(start); osc.stop(start + dur + 0.05);
+  }
+
+  /** The built-in sounds. Each function schedules ONE cycle and returns its length in seconds. */
+  const SOUND_PATTERNS = {
+    chime:   (c, o, t) => { [[880, 0], [1318.5, 0.28], [1760, 0.56]].forEach(([f, d]) => tone(c, o, { freq: f, start: t + d, dur: 0.9, gain: 0.28 })); return 1.7; },
+    bell:    (c, o, t) => { [1, 2.76, 5.4].forEach((m, i) => tone(c, o, { freq: 523 * m, start: t, dur: 2.2, gain: 0.22 / (i + 1) })); return 2.4; },
+    digital: (c, o, t) => { for (let i = 0; i < 4; i++) tone(c, o, { freq: 1000, start: t + i * 0.22, dur: 0.12, type: 'square', gain: 0.12 }); return 1.2; },
+    soft:    (c, o, t) => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(c, o, { freq: f, start: t + i * 0.22, dur: 0.8, gain: 0.22 })); return 1.8; },
+  };
+  const SOUND_NAMES = [['chime', 'Chime'], ['bell', 'Bell'], ['digital', 'Digital alarm'], ['soft', 'Soft arpeggio']];
+
+  /**
+   * Start a sound. Returns a handle with .stop().
+   * @param {object} o
+   * @param {boolean} [o.loop]    repeat until stopped (alarms) or play once (notifications/preview)
+   * @param {string}  [o.sound]   override: a built-in name or 'custom' (default = the saved setting)
+   * @param {number}  [o.volume]  override volume 0..1
+   */
+  async function startSound({ loop = false, sound, volume } = {}) {
+    const cfg = getAlarmCfg(), which = sound || cfg.sound, vol = volume ?? cfg.volume;
+    const handle = { stopped: false, stop() {} };
+    // --- the student's own file ---------------------------------------
+    if (which === 'custom') {
+      let blob = null;
+      try { blob = await getBlob(ALARM_BLOB_ID); } catch (e) { /* fall back to the chime below */ }
+      if (blob) {
+        const url = URL.createObjectURL(blob), audio = new Audio(url);
+        audio.loop = loop; audio.volume = vol;
+        let cap = 0;
+        handle.stop = () => { handle.stopped = true; clearTimeout(cap); audio.pause(); URL.revokeObjectURL(url); liveSounds.delete(handle); };
+        audio.addEventListener('ended', () => { if (!loop) handle.stop(); });
+        if (!loop) cap = setTimeout(handle.stop, 15000);          // a one-shot never plays longer than 15 s
+        audio.play().catch(() => { handle.stop(); startSound({ loop, sound: 'chime', volume: vol }); });
+        liveSounds.add(handle);
+        return handle;
+      }
+    }
+    // --- built-in synthesised sound -----------------------------------
+    const ctx = getAudioCtx();
+    if (!ctx) return handle;
+    const out = ctx.createGain(); out.gain.value = vol; out.connect(ctx.destination);
+    const pattern = SOUND_PATTERNS[which] || SOUND_PATTERNS.chime;
+    let timer = 0;
+    const cycle = () => {
+      if (handle.stopped) return;
+      const seconds = pattern(ctx, out, ctx.currentTime + 0.02);
+      timer = setTimeout(loop ? cycle : handle.stop, (seconds + (loop ? 0.5 : 0)) * 1000);
+    };
+    handle.stop = () => { handle.stopped = true; clearTimeout(timer); try { out.disconnect(); } catch (e) { /* already gone */ } liveSounds.delete(handle); };
+    liveSounds.add(handle);
+    cycle();
+    return handle;
+  }
+  const stopAllSounds = () => [...liveSounds].forEach((h) => h.stop());
+
+  /** Preview button: click once to hear a sound, click again to stop it. */
+  let previewHandle = null, previewWhich = '';
+  async function togglePreview(which) {
+    const wasThis = previewWhich === which && previewHandle && !previewHandle.stopped;
+    if (previewHandle) previewHandle.stop();
+    previewHandle = null; previewWhich = '';
+    $$('[data-snd-play]').forEach((b) => b.classList.remove('playing'));
+    if (wasThis) return;
+    previewHandle = await startSound({ loop: false, sound: which });
+    previewWhich = which;
+    $$(`[data-snd-play="${which}"]`).forEach((b) => b.classList.add('playing'));
+    setTimeout(() => { if (previewWhich === which) { previewWhich = ''; $$('[data-snd-play]').forEach((b) => b.classList.remove('playing')); } }, 4500);
+  }
+
+  /** Save a sound file the student chose from their device. */
+  async function importAlarmSound(file) {
+    if (!file) return;
+    const okType = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|webm)$/i.test(file.name);
+    if (!okType) { toast('Please choose an audio file (MP3, WAV, OGG, M4A…).', 'error'); return; }
+    if (file.size > 12 * 1024 * 1024) { toast('That sound is larger than 12 MB. Please choose a shorter one.', 'error'); return; }
+    // Check the browser can really play it before we keep it.
+    const url = URL.createObjectURL(file);
+    const playable = await new Promise((resolve) => {
+      const a = new Audio(); const done = (ok) => { clearTimeout(t); resolve(ok); };
+      const t = setTimeout(() => done(false), 6000);
+      a.addEventListener('loadedmetadata', () => done(true)); a.addEventListener('error', () => done(false));
+      a.src = url;
+    });
+    URL.revokeObjectURL(url);
+    if (!playable) { toast('This audio file cannot be played. Try an MP3 or WAV file.', 'error'); return; }
+    await putBlob(ALARM_BLOB_ID, file);                              // saved in IndexedDB -> included in backups
+    state.settings.alarm = { ...getAlarmCfg(), sound: 'custom', customName: file.name, customSize: file.size };
+    save(); render();
+    toast(`“${file.name}” is now your alarm sound`);
+  }
+  async function removeAlarmSound() {
+    try { await deleteBlob(ALARM_BLOB_ID); } catch (e) { /* ignore */ }
+    state.settings.alarm = { ...getAlarmCfg(), sound: 'chime', customName: '', customSize: 0 };
+    save(); render(); toast('Custom sound removed');
+  }
+
+  /* =====================================================================
+     2. ALERT ENGINE
+     Every alarm / exam reminder goes through fireAlert(): it logs the alert,
+     shows an in-app toast, a Windows (OS) notification and plays the sound.
+     ===================================================================== */
+
+  /** Keep a short history so the student can see what rang while they were away. */
+  function logAlert({ title, body, kind }) {
+    state.alertLog = [{ id: uid(), at: Date.now(), title, body, kind: kind || 'info' }, ...(state.alertLog || [])].slice(0, 50);
+  }
+
+  /** Windows / macOS notification (only if the student allowed desktop notifications). */
+  function osNotify(title, body, tag, sticky) {
+    if (!getRem().desktop || !('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+      // silent:true because we play our own sound; requireInteraction keeps alarms on screen until clicked.
+      const n = new Notification(title, { body, tag, silent: true, requireInteraction: !!sticky, icon: document.querySelector('link[rel=icon]')?.href });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch (e) { /* notifications unavailable */ }
+  }
+
+  /**
+   * Show one alert everywhere.
+   * kind: 'alarm' (rings until dismissed) | 'exam' (one short sound) | 'info'
+   */
+  async function fireAlert({ key, title, body, kind = 'info' }) {
+    logAlert({ title, body, kind });
+    save();
+    toast(`🔔 ${title}`);
+    osNotify(title, body, key || title, kind === 'alarm');
+    if (kind === 'exam' && getExamRem().sound) startSound({ loop: false });
+    updateBell();
+    if (page === 'reminders' || page === 'exams') render();           // refresh "next up" texts
+  }
+
+  /* ---------- the big "alarm is ringing" window ---------- */
+  function ringAlarm(alarm) {
+    $$(`.alarm-ring[data-alarm="${alarm.id}"]`).forEach((n) => n._stop?.());
+    const el = document.createElement('div');
+    el.className = 'alarm-ring'; el.dataset.alarm = alarm.id;
+    el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-label', `Alarm: ${alarm.title}`);
+    el.innerHTML = `<div class="alarm-card"><div class="alarm-bell">${svgi('bell', 34)}</div><small>${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</small><h2>${esc(alarm.title)}</h2>${alarm.note ? `<p>${esc(alarm.note)}</p>` : ''}<div class="alarm-actions"><button class="button button-secondary" data-ring-snooze="5">Snooze 5 min</button><button class="button button-secondary" data-ring-snooze="10">Snooze 10 min</button><button class="button button-primary" data-ring-dismiss>Dismiss</button></div></div>`;
+    document.body.append(el);
+    startSound({ loop: true }).then((h) => {
+      el._stop = () => { h.stop(); el.remove(); };
+      setTimeout(() => h.stop(), 120000);                              // stop the noise after 2 minutes, window stays
+    });
+    fireAlert({ key: `ring:${alarm.id}:${Date.now()}`, title: alarm.title, body: alarm.note || 'Your reminder is ringing', kind: 'alarm' });
+  }
+  document.addEventListener('click', (e) => {
+    const ring = e.target.closest('.alarm-ring'); if (!ring) return;
+    const snooze = e.target.closest('[data-ring-snooze]');
+    if (snooze) {
+      state.settings.alarmSnooze = { ...(state.settings.alarmSnooze || {}), [ring.dataset.alarm]: Date.now() + Number(snooze.dataset.ringSnooze) * 60000 };
+      save(); toast(`Snoozed for ${snooze.dataset.ringSnooze} minutes`);
+    }
+    if (snooze || e.target.closest('[data-ring-dismiss]')) { ring._stop?.(); ring.remove(); stopAllSounds(); }
+  });
+
+  /* =====================================================================
+     3. EXAM TIMETABLE  (PDF import, toggles, link to Exams + Countdowns)
+     ===================================================================== */
+
+  /**
+   * Keep the normal Exams list (state.exams) in step with the timetable.
+   * Every entry that is switched ON owns one exam record (source:'timetable').
+   * That is what makes the exam show up automatically in
+   *   - Countdowns (and each module's Countdowns tab)   - the Calendar
+   *   - Exams & Results                                  - exam preparation
+   * Switching an entry OFF removes that exam again - unless the student has
+   * already typed marks/grade into it, then the record is kept (detached).
+   * Safe to call as often as needed.
+   */
+  function syncTimetableExams() {
+    const tt = state.examTimetable;
+    if (!tt) {
+      // Timetable removed: take away every exam that came from it.
+      state.exams = state.exams.filter((e) => e.source !== 'timetable' || hasResultData(e));
+      state.exams.forEach((e) => { if (e.source === 'timetable') { delete e.ttEntryId; e.source = 'timetable-detached'; } });
+      return;
+    }
+    const keep = new Set();
+    for (const entry of tt.entries) {
+      let exam = state.exams.find((e) => e.ttEntryId === entry.id);
+      if (entry.enabled) {
+        // The student deleted the exam from the Results tab by hand -> respect that and switch the toggle off.
+        if (!exam && entry.examId) { entry.enabled = false; entry.examId = ''; continue; }
+        if (!exam) {
+          exam = { id: uid(), status: 'Scheduled', marks: '', grade: '', credits: '', remarks: '', createdAt: new Date().toISOString() };
+          state.exams.push(exam); entry.examId = exam.id;
+        }
+        Object.assign(exam, { name: `${entry.title} Exam`, moduleId: entry.moduleId || '', date: entry.date, time: entry.time || '', endTime: entry.endTime || '', venue: entry.venue || '', source: 'timetable', ttEntryId: entry.id });
+        keep.add(exam.id);
+      } else if (exam) {
+        if (hasResultData(exam)) { exam.source = 'timetable-detached'; delete exam.ttEntryId; keep.add(exam.id); }
+        entry.examId = '';
+      }
+    }
+    // Exams whose timetable row no longer exists.
+    state.exams = state.exams.filter((e) => e.source !== 'timetable' || keep.has(e.id));
+  }
+  /** When an exam that came from the timetable is edited in the normal exam form, copy the change back into the timetable row. */
+  function reflectExamIntoTimetable(exam) {
+    const en = exam.ttEntryId && ttEntries().find((x) => x.id === exam.ttEntryId);
+    if (!en) return;
+    Object.assign(en, { moduleId: exam.moduleId || '', date: exam.date || en.date, time: exam.time || '', endTime: exam.endTime || '', venue: exam.venue || '' });
+    en.matched = !!moduleById(en.moduleId);
+  }
+  const hasResultData = (e) => [e.marks, e.grade, e.credits, e.remarks].some((v) => v !== undefined && v !== '' && v !== null);
+
+  /**
+   * Read a PDF, analyse it and store the result.
+   * 1. readPdfDocument  -> text + positions + the grey bars between exam days
+   * 2. parseTimetableDocument -> one entry per exam row (table mode for real faculty timetables)
+   * 3. every entry starts SWITCHED OFF; the student switches on the exams they sit.
+   */
+  async function importTimetable(file) {
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { toast('Please choose a PDF file.', 'error'); return; }
+    if (file.size > 30 * 1024 * 1024) { toast('That PDF is larger than 30 MB.', 'error'); return; }
+    examTab = 'Timetable'; ttError = ''; ttBusy = `Reading ${file.name}…`; ttShowAll = false; ttQuery = ''; setPage('exams');
+    try {
+      const buffer = await file.arrayBuffer();
+      const doc = await readPdfDocument(buffer);
+      ttBusy = 'Finding exam dates and modules…'; if (page === 'exams') render();
+      if (doc.chars < 30) throw new Error('This PDF has no selectable text (it looks like a scanned picture), so UniDesk cannot read it. Use “Add exam row” to enter the exams by hand.');
+      // "BICT" -> the timetable calls the student group "ICT": used to pick the right exam hall.
+      const degree = (state.profile?.degree || '').trim();
+      const groupHints = [degree, degree.replace(/^B/i, '')].filter(Boolean);
+      const parsed = parseTimetableDocument({ lines: doc.lines, pages: doc.pages, modules: activeModules(), makeId: uid, groupHints });
+      if (!parsed.entries.length) throw new Error('No exams were found in this PDF. Make sure it is an exam timetable with dates and times — or use “Add exam row”.');
+      // A new timetable keeps the old switches where the same module sits on the same date.
+      const old = ttEntries();
+      parsed.entries.forEach((en) => {
+        const same = old.find((o) => o.moduleId && o.moduleId === en.moduleId && o.date === en.date);
+        en.enabled = !!(same && same.enabled);
+      });
+      await putBlob(TT_BLOB_ID, file);                                   // the PDF itself is stored (and backed up)
+      state.examTimetable = { fileId: TT_BLOB_ID, fileName: file.name, fileSize: file.size, pages: doc.pageCount, uploadedAt: new Date().toISOString(), entries: parsed.entries, warnings: parsed.warnings, stats: parsed.stats, mode: parsed.mode };
+      ttBusy = ''; syncTimetableExams(); save(); render();
+      const mine = parsed.entries.filter((e) => e.moduleId).length;
+      toast(mine ? `Found ${mine} of your exam${mine > 1 ? 's' : ''} — switch on the ones you sit` : `Read ${parsed.entries.length} exams, but none matched your modules yet`);
+    } catch (error) {
+      console.warn(error); ttBusy = ''; ttError = error.message || 'Could not read this PDF.'; render();
+    }
+  }
+
+  /** Banner that says where the student is in their exam period. */
+  function examBannerHtml() {
+    const entries = ttEntries();
+    const ph = timetablePhase(entries);
+    if (ph.phase === 'none') return '';
+    const pct = ph.total ? Math.round((ph.finished / ph.total) * 100) : 0;
+    const bar = `<div class="eb-bar"><i style="width:${pct}%"></i></div><small class="eb-count">${ph.finished} of ${ph.total} exams finished</small>`;
+    const when = (en) => `${describeExam(en)}`;
+    let cls = 'upcoming', icon = '🗓️', title = '', text = '';
+    if (ph.phase === 'live') {
+      cls = 'live'; icon = '📝'; title = `${ph.current.title} exam is in progress`;
+      text = `Ends at ${clock12(ph.current.endTime || examWindow(ph.current).end.toTimeString().slice(0, 5))}. You can do this — stay calm!`;
+    } else if (ph.phase === 'between') {
+      cls = 'between'; icon = '✅'; title = `${ph.lastEnded.title} exam is over`;
+      text = `Next: ${ph.next.title} — ${when(ph.next)} (${relText(examWindow(ph.next).start.getTime() - Date.now())}).`;
+    } else if (ph.phase === 'lastOver') {
+      cls = 'between'; icon = '✅'; title = `Your last exam (${ph.lastEnded.title}) is over`;
+      text = `Your exam timetable completes at ${clock12('19:00')} today.`;
+    } else if (ph.phase === 'allDone') {
+      cls = 'done'; icon = '🎉'; title = 'All your exams are over!';
+      text = `You finished ${ph.total} exam${ph.total > 1 ? 's' : ''}. Enjoy a well-earned break.`;
+    } else {
+      title = `Next exam: ${ph.next.title}`;
+      text = `${when(ph.next)} — ${relText(examWindow(ph.next).start.getTime() - Date.now())}.`;
+    }
+    return `<div class="exam-banner ${cls}"><span class="eb-icon">${icon}</span><div class="eb-txt"><strong>${esc(title)}</strong><span>${esc(text)}</span></div><div class="eb-side">${bar}</div></div>`;
+  }
+
+  /** One row of the timetable list. */
+  function ttRow(en) {
+    const st = examStatus(en);
+    const win = examWindow(en);
+    const label = { upcoming: relText(win.start.getTime() - Date.now()), today: 'Today', live: 'In progress', done: 'Finished ✓' }[st];
+    const mod = en.moduleId && moduleById(en.moduleId);
+    const picker = `<select class="select-small tt-mod" data-tt-module="${en.id}" aria-label="Module for ${esc(en.title)}"><option value="">${en.moduleId ? 'Not linked' : 'Link to my module…'}</option>${activeModules().map((m) => `<option value="${m.id}" ${m.id === en.moduleId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`;
+    const meta = [en.code, en.venue, en.isRepeat ? 'Repeat sitting' : ''].filter(Boolean).map(esc).join(' · ');
+    return `<div class="tt-row ${en.enabled ? 'on' : ''} st-${st}" data-flash="tt:${en.id}" ${mod ? `style="--m:${esc(mod.color)}"` : ''}>
+      <label class="tt-switch" title="${en.enabled ? 'You are sitting this exam' : 'Switch on if you are sitting this exam'}"><input type="checkbox" class="switch" data-tt-toggle="${en.id}" ${en.enabled ? 'checked' : ''} aria-label="I am sitting ${esc(en.title)}"></label>
+      <div class="tt-time"><strong>${clock12(en.time)}</strong><small>${en.endTime ? '– ' + clock12(en.endTime) + (en.endGuessed ? ' (est.)' : '') : ''}</small></div>
+      <div class="tt-main"><strong>${esc(en.title)}</strong><small>${meta || '&nbsp;'}</small></div>
+      <div class="tt-link">${en.moduleId ? `<span class="cd-mod" style="--m:${esc(mod ? mod.color : '#7d98ff')}">${esc(mod ? mod.name : 'Module')}</span>` : picker}</div>
+      <span class="tt-status ${st}">${label}</span>
+      <button class="icon-btn" data-tt-edit="${en.id}" aria-label="Edit row" title="Edit">${svgi('edit', 17)}</button></div>`;
+  }
+
+  /** Rows the student should see: by default only the ones linked to their own modules (plus anything switched on or added by hand). */
+  function ttVisibleEntries() {
+    const q = ttQuery.trim().toLowerCase();
+    return [...ttEntries()]
+      .filter((e) => ttShowAll || e.moduleId || e.enabled || e.manual)
+      .filter((e) => !q || [e.title, e.code, e.venue, e.group, e.date].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+  }
+
+  /** The list of exams grouped by day (re-drawn alone while typing in the search box, so the box keeps focus). */
+  function ttListHtml() {
+    const entries = ttVisibleEntries();
+    if (!entries.length) return `<p class="p-hint" style="padding:20px 4px">${ttQuery ? 'No exam matches your search.' : 'None of the subjects in this PDF match your modules yet. Turn on “Show every subject in the PDF” to see all of them, or add your modules first.'}</p>`;
+    const groups = {}; entries.forEach((e) => (groups[e.date] = groups[e.date] || []).push(e));
+    return Object.keys(groups).sort().map((d) => `<div class="tt-day"><div class="tt-day-head"><strong>${new Date(d + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</strong><span>${groups[d].length} exam${groups[d].length > 1 ? 's' : ''}</span></div>${groups[d].map(ttRow).join('')}</div>`).join('');
+  }
+
+  /** The "Timetable" tab of the Exams page. */
+  function renderTimetableTab() {
+    const tt = state.examTimetable;
+    const upload = `<label class="tt-drop" data-tt-drop><input type="file" accept="application/pdf,.pdf" data-tt-file hidden><span class="tt-drop-ico">${svgi('upload', 30)}</span><strong>${tt ? 'Replace the timetable PDF' : 'Upload your exam timetable (PDF)'}</strong><small>Drop the PDF here or click to choose it. UniDesk reads the dates, times and modules for you.</small></label>`;
+    if (ttBusy) return `<div class="tt-busy"><div class="spinner"></div><strong>${esc(ttBusy)}</strong><small>This takes a few seconds.</small></div>`;
+    const err = ttError ? `<div class="tt-alert error">${esc(ttError)}</div>` : '';
+    if (!tt) {
+      return `${err}${upload}<div class="tt-how"><div><b>1</b><span>Upload the PDF</span></div><div><b>2</b><span>UniDesk finds your modules, dates and times</span></div><div><b>3</b><span>Switch on the exams you are sitting</span></div><div><b>4</b><span>Countdowns & reminders are created for you</span></div></div><p class="p-hint" style="text-align:center">Your PDF stays on this computer and is included in your UniDesk backup. <button class="text-link" data-tt-add>Add an exam row by hand</button></p>`;
+    }
+    const all = ttEntries();
+    const mine = all.filter((e) => e.moduleId).length, on = all.filter((e) => e.enabled).length, hidden = all.length - all.filter((e) => ttShowAll || e.moduleId || e.enabled || e.manual).length;
+    const unlinkedOn = all.filter((e) => e.enabled && !e.moduleId).length;
+    const warn = (tt.warnings || []).filter((w) => !/could not be matched/.test(w)).map((w) => `<div class="tt-alert">${esc(w)}</div>`).join('');
+    return `${err}<div class="tt-head"><div class="tt-file"><span class="tt-file-ico">${svgi('files', 22)}</span><div><strong>${esc(tt.fileName)}</strong><small>${tt.pages} page${tt.pages > 1 ? 's' : ''} · ${bytesText(tt.fileSize || 0)} · added ${fmtDate(tt.uploadedAt.slice(0, 10))}</small></div></div>
+        <div class="tt-actions"><button class="button button-secondary" data-tt-view>${svgi('search', 16)} View PDF</button><button class="button button-secondary" data-tt-add>${svgi('plus', 16)} Add exam row</button><button class="button button-quiet" data-tt-remove>Remove timetable</button></div></div>
+      <div class="cd-stats"><span><b>${mine}</b> of your subjects found</span><span><b>${on}</b> switched on</span><span>${all.length} subjects in the PDF</span>${unlinkedOn ? `<span class="warn"><b>${unlinkedOn}</b> switched on without a module</span>` : ''}</div>
+      <div class="tt-toolbar"><input class="filter-input tt-search" type="search" data-tt-search placeholder="Search subject, code or date…" value="${esc(ttQuery)}" aria-label="Search the timetable"><label class="tt-showall"><input type="checkbox" class="switch" data-tt-showall ${ttShowAll ? 'checked' : ''}><span>Show every subject in the PDF${hidden ? ` <em>(${hidden} hidden)</em>` : ''}</span></label><div><button class="button button-secondary" data-tt-allon>Turn on all of mine</button><button class="button button-quiet" data-tt-alloff>Turn all off</button></div></div>
+      <p class="p-hint" style="margin:0 0 14px">Switch on the exams <b>you are sitting</b>. Only those get countdowns, calendar entries and reminders.</p>
+      ${warn}
+      <div class="tt-list" id="ttList">${ttListHtml()}</div>
+      <div class="tt-replace">${upload}</div>`;
+  }
+
+  /** Add / edit one timetable row. */
+  function openTtForm(id) {
+    const en = id ? ttEntries().find((e) => e.id === id) : null;
+    const v = en || { title: '', moduleId: '', date: todayISO(), time: '09:00', endTime: '11:00', venue: '' };
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${en ? 'Edit exam row' : 'Add exam row'}</h2><button class="icon-btn" data-close-modal>×</button></div>
+      <form id="ttForm"><div class="modal-body"><div class="form-grid">
+        <div class="form-field full"><label>Module</label><select name="moduleId"><option value="">Not linked to a module</option>${activeModules().map((m) => `<option value="${m.id}" ${m.id === v.moduleId ? 'selected' : ''}>${esc(m.name)}${m.code ? ' · ' + esc(m.code) : ''}</option>`).join('')}</select></div>
+        <div class="form-field full"><label>Exam title *</label><input name="title" required value="${esc(v.title)}" placeholder="Subject name"></div>
+        <div class="form-field"><label>Date *</label><input type="date" name="date" required value="${esc(v.date)}"></div>
+        <div class="form-field"><label>Venue / hall</label><input name="venue" value="${esc(v.venue || '')}" placeholder="Hall A"></div>
+        <div class="form-field"><label>Start time *</label><input type="time" name="time" required value="${esc(v.time || '')}"></div>
+        <div class="form-field"><label>End time</label><input type="time" name="endTime" value="${esc(v.endTime || '')}"></div></div></div>
+        <div class="modal-foot">${en ? '<button type="button" class="button button-danger" id="ttDelete" style="margin-right:auto">Delete row</button>' : ''}<button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">${en ? 'Save' : 'Add'}</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    const finish = () => { syncTimetableExams(); save(); closeModal(); render(); };
+    if (en) $('#ttDelete').onclick = () => { state.examTimetable.entries = state.examTimetable.entries.filter((e) => e.id !== en.id); finish(); toast('Row deleted'); };
+    $('#ttForm').onsubmit = (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.currentTarget).entries());
+      if (f.endTime && f.endTime <= f.time) { toast('End time must be after the start time.', 'error'); return; }
+      const m = moduleById(f.moduleId);
+      const data = { moduleId: f.moduleId, title: f.title.trim() || (m ? m.name : 'Exam'), date: f.date, time: f.time, endTime: f.endTime || '', venue: f.venue.trim(), matched: !!m, endGuessed: false, needsTime: false };
+      if (en) Object.assign(en, data);
+      else {
+        if (!state.examTimetable) state.examTimetable = { fileId: '', fileName: 'Added by hand', fileSize: 0, pages: 0, uploadedAt: new Date().toISOString(), entries: [], warnings: [] };
+        state.examTimetable.entries.push({ id: uid(), enabled: true, manual: true, ...data });
+      }
+      finish();
+    };
+  }
+
+  /** Show the stored PDF in a new window. */
+  async function viewTimetablePdf() {
+    const blob = await getBlob(TT_BLOB_ID);
+    if (!blob) { toast('The PDF file is not stored on this computer any more. Upload it again.', 'error'); return; }
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+    window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  /* =====================================================================
+     4. EXAMS PAGE  - the old page becomes the "Results" tab
+     ===================================================================== */
+  function renderExams() {
+    const tabs = [['Results', 'Results & records'], ['Timetable', 'Exam timetable']];
+    const heading = renderHeading('ASSESSMENT TRACKER', 'Exams & Results', 'Import your exam timetable, track every exam and record your results.', examTab === 'Timetable' ? `<button class="button button-primary" data-tt-add>${svgi('plus', 16)} Add exam row</button>` : '<button class="button button-primary" data-add="exam">＋ Add examination</button>');
+    return `${heading}${examBannerHtml()}<div class="tabs exam-tabs">${tabs.map(([k, l]) => `<button class="tab-btn ${examTab === k ? 'active' : ''}" data-exam-tab="${k}">${l}${k === 'Timetable' && ttEntries().filter((e) => e.enabled).length ? `<span class="tab-badge ok">${ttEntries().filter((e) => e.enabled).length}</span>` : ''}</button>`).join('')}</div>${examTab === 'Timetable' ? renderTimetableTab() : renderExamResults()}`;
+  }
+
+  /* ---------- clicks, changes and drag & drop on the Exams page ---------- */
+  $('#pageContent').addEventListener('click', (e) => {
+    const c = (s) => e.target.closest(s); let el;
+    if ((el = c('[data-exam-tab]'))) { examTab = el.dataset.examTab; render(); return; }
+    if (c('[data-tt-add]')) { examTab = 'Timetable'; openTtForm(); return; }
+    if ((el = c('[data-tt-edit]'))) { openTtForm(el.dataset.ttEdit); return; }
+    if (c('[data-tt-view]')) { viewTimetablePdf(); return; }
+    if (c('[data-tt-drop]') && !e.target.closest('input')) { e.preventDefault(); $('#ttPdfInput').click(); return; }
+    if (c('[data-tt-allon]')) { ttEntries().forEach((en) => { if (en.moduleId) en.enabled = true; }); syncTimetableExams(); save(); render(); toast('All matched exams switched on'); return; }
+    if (c('[data-tt-alloff]')) { ttEntries().forEach((en) => { en.enabled = false; }); syncTimetableExams(); save(); render(); toast('All exams switched off'); return; }
+    if (c('[data-tt-remove]')) {
+      showModal(`<div class="modal"><div class="modal-head"><h2>Remove timetable?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright)">This removes the PDF, all rows and the countdowns created from them. Exams where you already typed marks are kept.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="ttRemoveYes">Remove</button></div></div>`);
+      $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+      $('#ttRemoveYes').onclick = async () => { state.examTimetable = null; syncTimetableExams(); try { await deleteBlob(TT_BLOB_ID); } catch (er) { /* ok */ } save(); closeModal(); render(); toast('Timetable removed'); };
+    }
+  });
+  // A <label> that wraps a hidden file input would open the chooser twice, so the input lives in workspace.html (#ttPdfInput).
+  $('#ttPdfInput').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; importTimetable(f); });
+  $('#alarmSoundInput').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; importAlarmSound(f); });
+  // live search: only the list is re-drawn, so the search box keeps the cursor
+  $('#pageContent').addEventListener('input', (e) => {
+    if (!e.target.matches('[data-tt-search]')) return;
+    ttQuery = e.target.value;
+    const box = $('#ttList'); if (box) box.innerHTML = ttListHtml();
+  });
+  $('#pageContent').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.matches('[data-tt-showall]')) { ttShowAll = t.checked; render(); return; }
+    if (t.matches('[data-tt-file]')) { const f = t.files[0]; t.value = ''; importTimetable(f); return; }
+    if (t.matches('[data-tt-toggle]')) {
+      // THE TOGGLE: on = this exam is "considered" (countdown + reminders), off = ignored.
+      const en = ttEntries().find((x) => x.id === t.dataset.ttToggle); if (!en) return;
+      en.enabled = t.checked;
+      syncTimetableExams(); save(); render();
+      toast(en.enabled ? `${en.title} exam added to your countdowns` : `${en.title} exam switched off`);
+      return;
+    }
+    if (t.matches('[data-tt-module]')) {
+      const en = ttEntries().find((x) => x.id === t.dataset.ttModule), m = moduleById(t.value); if (!en) return;
+      en.moduleId = t.value; en.matched = !!m; if (m) en.title = m.name;
+      syncTimetableExams(); save(); render(); return;
+    }
+    if (t.matches('[data-sound-file]')) { const f = t.files[0]; t.value = ''; importAlarmSound(f); }
+  });
+  // drag & drop a PDF (or a sound file) onto the drop zones
+  $('#pageContent').addEventListener('dragover', (e) => { const z = e.target.closest('[data-tt-drop],[data-sound-drop]'); if (z) { e.preventDefault(); z.classList.add('over'); } });
+  $('#pageContent').addEventListener('dragleave', (e) => { e.target.closest('[data-tt-drop],[data-sound-drop]')?.classList.remove('over'); });
+  $('#pageContent').addEventListener('drop', (e) => {
+    const pdf = e.target.closest('[data-tt-drop]'), snd = e.target.closest('[data-sound-drop]');
+    if (pdf) { e.preventDefault(); pdf.classList.remove('over'); importTimetable(e.dataTransfer.files[0]); }
+    if (snd) { e.preventDefault(); snd.classList.remove('over'); importAlarmSound(e.dataTransfer.files[0]); }
+  });
+
+  /* =====================================================================
+     5. NOTIFICATIONS & REMINDERS PAGE
+     ===================================================================== */
+  const WEEKDAYS = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['0', 'Sun']];
+
+  function alarmRow(a) {
+    const next = nextAlarmAt(a);
+    const nextText = !a.enabled ? 'Off' : next ? `Next: ${stamp(next)} (${relText(next - Date.now())})` : 'No upcoming ring';
+    return `<div class="al-row ${a.enabled ? '' : 'off'}"><div class="al-time">${clock12(a.time)}</div><div class="al-main"><strong>${esc(a.title)}</strong><small>${esc(describeRepeat(a))}${a.note ? ' · ' + esc(a.note) : ''}</small><small class="al-next">${nextText}</small></div>
+      <input type="checkbox" class="switch" data-al-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="Turn ${esc(a.title)} on or off">
+      <button class="icon-btn" data-al-edit="${a.id}" aria-label="Edit">${svgi('edit', 17)}</button><button class="icon-btn" data-al-del="${a.id}" aria-label="Delete">${svgi('trash', 17)}</button></div>`;
+  }
+
+  function renderReminders() {
+    const cfg = getAlarmCfg(), ex = getExamRem(), perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    const alarms = [...(state.alarms || [])].sort((a, b) => a.time.localeCompare(b.time));
+    const enabledExams = ttEntries().filter((e) => e.enabled);
+    const upcoming = examReminderPlan(ttEntries(), ex.leads).filter((p) => p.at > Date.now());
+    const sounds = [...SOUND_NAMES, ...(cfg.customName ? [['custom', cfg.customName]] : [])];
+    return `<div class="rm-page">${renderHeading('NEVER MISS A THING', 'Notifications & Reminders', 'Set alarms, choose your alert sound and let UniDesk remind you before every exam.', `<button class="button button-primary" data-al-new>${svgi('plus', 16)} New reminder</button>`)}
+    <div class="st-grid">
+      <section class="st-card"><h3>Alarm sound</h3><p>The sound used for alarms and exam reminders. Pick one, or use a sound from your device.</p>
+        <div class="snd-list">${sounds.map(([k, l]) => `<div class="snd-row ${cfg.sound === k ? 'on' : ''}"><button class="snd-pick" data-snd-pick="${k}" aria-pressed="${cfg.sound === k}"><i></i><span>${esc(l)}${k === 'custom' ? ' <em>your sound</em>' : ''}</span></button><button class="snd-play" data-snd-play="${k}" aria-label="Preview ${esc(l)}">${svgi('play', 16)}<span>Preview</span></button></div>`).join('')}</div>
+        <label class="snd-add" data-sound-drop><input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" data-sound-file hidden>${svgi('upload', 20)}<span><strong>${cfg.customName ? 'Choose a different sound' : 'Use a sound from your device'}</strong><small>MP3, WAV, OGG or M4A · up to 12 MB · saved inside your backup</small></span></label>
+        ${cfg.customName ? `<div class="row-btns" style="margin-top:10px"><button class="button button-quiet" data-snd-remove>Remove “${esc(cfg.customName.length > 28 ? cfg.customName.slice(0, 26) + '…' : cfg.customName)}”</button></div>` : ''}
+        <div class="st-row pr" style="margin-top:14px"><span class="st-txt"><strong>Volume</strong></span><div class="range-ctl"><input type="range" class="range" min="10" max="100" value="${Math.round(cfg.volume * 100)}" data-snd-volume><b class="range-val">${Math.round(cfg.volume * 100)}%</b></div></div>
+        <div class="row-btns" style="margin-top:10px"><button class="button button-secondary" data-al-test>${svgi('bell', 16)} Test alarm</button></div></section>
+      <section class="st-card"><h3>Desktop notifications</h3><p>Pop-up alerts from Windows, even when UniDesk is in the background.</p>
+        <label class="st-row"><span class="st-txt"><strong>Show desktop notifications</strong><small>${perm === 'granted' ? 'Allowed on this computer' : perm === 'denied' ? 'Blocked — allow notifications for UniDesk in Windows settings' : perm === 'unsupported' ? 'Not supported here' : 'You will be asked for permission'}</small></span><input type="checkbox" class="switch" data-rem-desktop ${getRem().desktop ? 'checked' : ''}></label>
+        <div class="row-btns" style="margin-top:12px"><button class="button button-secondary" data-notif-test>Send a test notification</button></div>
+        <p class="st-note" style="margin-top:16px">⚠️ Alarms and reminders ring while UniDesk is <b>open</b> (a minimised window is fine). If you close UniDesk completely, nothing can ring until you open it again.</p></section>
+      <section class="st-card wide"><div class="st-card-head"><div><h3>My reminders</h3><p style="margin:0">Alarms that ring at the time you choose — once or on repeat.</p></div><button class="button button-primary" data-al-new>${svgi('plus', 16)} New reminder</button></div>
+        <div class="al-list">${alarms.map(alarmRow).join('') || `<div class="p-hint" style="padding:18px 4px">No reminders yet. Create one for your morning study hour, a lab report, or anything you must not forget.</div>`}</div></section>
+      <section class="st-card wide"><h3>Exam reminders <span class="tag ${enabledExams.length ? 'ok' : ''}">${enabledExams.length} exam${enabledExams.length === 1 ? '' : 's'} switched on</span></h3><p>When you switch an exam on in the <button class="text-link" data-goto-timetable>Exam timetable</button>, UniDesk sets up all of these reminders for it automatically.</p>
+        <label class="st-row"><span class="st-txt"><strong>Automatic exam reminders</strong><small>Turn every exam reminder on or off at once</small></span><input type="checkbox" class="switch" data-exrem-enabled ${ex.enabled ? 'checked' : ''}></label>
+        <label class="st-row"><span class="st-txt"><strong>Play the alarm sound</strong><small>Sound with each exam reminder</small></span><input type="checkbox" class="switch" data-exrem-sound ${ex.sound ? 'checked' : ''}></label>
+        <h4 class="st-sub">Remind me</h4><div class="seg multi lead-chips">${EXAM_LEADS.map((l) => `<button type="button" class="${ex.leads[l.key] ? 'on' : ''}" data-exrem-lead="${l.key}" title="${esc(l.hint)}">${esc(l.label)}</button>`).join('')}</div>
+        <h4 class="st-sub">Coming up ${upcoming.length ? `<small>(${upcoming.length} scheduled)</small>` : ''}</h4>
+        ${enabledExams.length ? (ex.enabled ? `<div class="plan-list">${upcoming.slice(0, 12).map((p) => `<div class="plan-row"><span class="plan-when">${stamp(p.at)}</span><div><strong>${esc(p.title)}</strong><small>${esc(p.body)}</small></div></div>`).join('') || '<p class="p-hint">All reminders for your switched-on exams have already passed.</p>'}${upcoming.length > 12 ? `<p class="p-hint">+ ${upcoming.length - 12} more later</p>` : ''}</div>` : '<p class="p-hint">Automatic exam reminders are switched off.</p>') : `<p class="p-hint">No exam is switched on yet. <button class="text-link" data-goto-timetable>Open the exam timetable ↗</button></p>`}</section>
+      <section class="st-card wide"><div class="st-card-head"><h3>Recent alerts</h3>${(state.alertLog || []).length ? '<button class="button button-quiet" data-log-clear>Clear</button>' : ''}</div>
+        <div class="log-list">${(state.alertLog || []).slice(0, 12).map((a) => `<div class="log-row ${esc(a.kind)}"><span class="log-dot"></span><div><strong>${esc(a.title)}</strong><small>${esc(a.body || '')}</small></div><time>${stamp(a.at)}</time></div>`).join('') || '<p class="p-hint">Alerts that ring will be listed here.</p>'}</div></section>
+    </div></div>`;
+  }
+
+  /** New / edit alarm form. */
+  function openAlarmForm(id) {
+    const a = id ? (state.alarms || []).find((x) => x.id === id) : null;
+    const v = a || { title: '', time: '07:30', date: '', repeat: [], note: '' };
+    const mode = v.date || !v.repeat.length ? 'once' : 'repeat';
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${a ? 'Edit reminder' : 'New reminder'}</h2><button class="icon-btn" data-close-modal>×</button></div>
+      <form id="alarmForm"><div class="modal-body"><div class="form-grid">
+        <div class="form-field full"><label>What should we remind you about? *</label><input name="title" required value="${esc(v.title)}" placeholder="Morning revision, submit lab report…"></div>
+        <div class="form-field"><label>Time *</label><input type="time" name="time" required value="${esc(v.time)}"></div>
+        <div class="form-field"><label>Repeat</label><div class="seg" role="group"><button type="button" data-al-mode="once" class="${mode === 'once' ? 'on' : ''}">Once</button><button type="button" data-al-mode="repeat" class="${mode === 'repeat' ? 'on' : ''}">Repeat</button></div></div>
+        <div class="form-field full" data-al-once ${mode === 'repeat' ? 'hidden' : ''}><label>Date <small style="color:var(--dim)">(leave empty for the next time this clock time comes)</small></label><input type="date" name="date" value="${esc(v.date)}"></div>
+        <div class="form-field full" data-al-days ${mode === 'once' ? 'hidden' : ''}><label>On these days</label><div class="wd-row">${WEEKDAYS.map(([n, l]) => `<label class="wd"><input type="checkbox" name="wd" value="${n}" ${v.repeat.includes(Number(n)) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+        <div class="form-field full"><label>Note (optional)</label><input name="note" value="${esc(v.note || '')}" placeholder="Shown when the reminder rings"></div></div></div>
+        <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">${a ? 'Save' : 'Create reminder'}</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    let chosen = mode;
+    $$('[data-al-mode]').forEach((b) => (b.onclick = () => { chosen = b.dataset.alMode; $$('[data-al-mode]').forEach((x) => x.classList.toggle('on', x === b)); $('[data-al-once]').hidden = chosen !== 'once'; $('[data-al-days]').hidden = chosen !== 'repeat'; }));
+    $('#alarmForm').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget), f = Object.fromEntries(fd.entries());
+      const days = fd.getAll('wd').map(Number);
+      let date = '', repeat = [];
+      if (chosen === 'repeat') { if (!days.length) { toast('Pick at least one day.', 'error'); return; } repeat = days; }
+      else {
+        // "Once" without a date: the next time this clock time arrives (today if still ahead, otherwise tomorrow).
+        date = f.date || (() => { const d = new Date(); const [h, m] = f.time.split(':').map(Number); if (new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) <= d) d.setDate(d.getDate() + 1); return localISO(d); })();
+      }
+      const data = { title: f.title.trim(), time: f.time, date, repeat, note: (f.note || '').trim(), enabled: true };
+      state.alarms = state.alarms || [];
+      if (a) Object.assign(a, data); else state.alarms.push({ id: uid(), createdAt: new Date().toISOString(), ...data });
+      save(); closeModal(); render(); toast(a ? 'Reminder updated' : 'Reminder created');
+    };
+  }
+
+  /* ---------- clicks on the Reminders page ---------- */
+  $('#pageContent').addEventListener('click', (e) => {
+    const c = (s) => e.target.closest(s); let el;
+    if (c('[data-al-new]')) { openAlarmForm(); return; }
+    if ((el = c('[data-al-edit]'))) { openAlarmForm(el.dataset.alEdit); return; }
+    if ((el = c('[data-al-del]'))) {
+      const a = state.alarms.find((x) => x.id === el.dataset.alDel); if (!a) return;
+      showModal(`<div class="modal"><div class="modal-head"><h2>Delete reminder?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright)">Delete <strong>${esc(a.title)}</strong> (${clock12(a.time)})?</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="alDelYes">Delete</button></div></div>`);
+      $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+      $('#alDelYes').onclick = () => { state.alarms = state.alarms.filter((x) => x.id !== a.id); save(); closeModal(); render(); toast('Reminder deleted'); };
+      return;
+    }
+    if (c('[data-al-test]')) { ringAlarm({ id: 'test', title: 'Test alarm', note: 'This is how your alarm sounds.' }); return; }
+    if ((el = c('[data-snd-pick]'))) { state.settings.alarm = { ...getAlarmCfg(), sound: el.dataset.sndPick }; save(); render(); return; }
+    if ((el = c('[data-snd-play]'))) { togglePreview(el.dataset.sndPlay); return; }
+    if (c('[data-snd-remove]')) { removeAlarmSound(); return; }
+    if (c('[data-snd-drop]') || (c('[data-sound-drop]') && !e.target.closest('input'))) { e.preventDefault(); $('#alarmSoundInput').click(); return; }
+    if (c('[data-notif-test]')) { fireAlert({ key: 'test-notif', title: 'UniDesk test notification', body: 'Desktop notifications are working.', kind: 'exam' }); return; }
+    if ((el = c('[data-exrem-lead]'))) { const R = getExamRem(); state.settings.examRem = { ...R, leads: { ...R.leads, [el.dataset.exremLead]: !R.leads[el.dataset.exremLead] } }; save(); render(); return; }
+    if (c('[data-goto-timetable]')) { examTab = 'Timetable'; setPage('exams'); return; }
+    if (c('[data-log-clear]')) { state.alertLog = []; save(); render(); return; }
+  });
+  $('#pageContent').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.matches('[data-al-toggle]')) { const a = state.alarms.find((x) => x.id === t.dataset.alToggle); if (a) { a.enabled = t.checked; if (t.checked && a.date && new Date(`${a.date}T${a.time}:00`) < new Date()) { const d = new Date(); const [h, m] = a.time.split(':').map(Number); if (new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) <= d) d.setDate(d.getDate() + 1); a.date = localISO(d); } save(); render(); } }
+    else if (t.matches('[data-rem-desktop]')) { if (t.checked) enableDesktop().then(() => render()); else { state.settings.reminders = { ...getRem(), desktop: false }; save(); render(); } }
+    else if (t.matches('[data-exrem-enabled]')) { state.settings.examRem = { ...getExamRem(), enabled: t.checked }; save(); render(); }
+    else if (t.matches('[data-exrem-sound]')) { state.settings.examRem = { ...getExamRem(), sound: t.checked }; save(); }
+  });
+  $('#pageContent').addEventListener('input', (e) => {
+    if (!e.target.matches('[data-snd-volume]')) return;
+    const vol = Math.max(0.1, Math.min(1, Number(e.target.value) / 100));
+    state.settings.alarm = { ...getAlarmCfg(), volume: vol };
+    e.target.parentElement.querySelector('.range-val').textContent = `${Math.round(vol * 100)}%`;
+  });
+  $('#pageContent').addEventListener('change', (e) => { if (e.target.matches('[data-snd-volume]')) save(); });
+
+  /* =====================================================================
+     6. THE SCHEDULER - runs every 15 seconds while UniDesk is open
+     ===================================================================== */
+
+  /** How late (after its time) a reminder may still be shown. Older ones are skipped silently. */
+  const ALERT_GRACE = { w1: 6 * 36e5, d3: 6 * 36e5, d1: 6 * 36e5, h3: 20 * 6e4, h1: 20 * 6e4, m15: 10 * 6e4, start: 10 * 6e4, end: 6 * 36e5, over: 6 * 36e5 };
+
+  function alertTick() {
+    const now = Date.now(), s = state.settings;
+    const fired = (s.alertFired = s.alertFired || {});
+    let dirty = false;
+
+    // --- A. the student's own alarms ------------------------------------
+    for (const alarm of state.alarms || []) {
+      const snoozeAt = (s.alarmSnooze || {})[alarm.id];
+      if (snoozeAt && now >= snoozeAt) { delete s.alarmSnooze[alarm.id]; ringAlarm(alarm); dirty = true; continue; }
+      const due = dueAlarm(alarm, now, fired);
+      if (due) {
+        fired[due.key] = now; dirty = true;
+        if (alarm.date) alarm.enabled = false;                       // one-off alarms switch themselves off after ringing
+        ringAlarm(alarm);
+      }
+    }
+
+    // --- B. automatic exam reminders ------------------------------------
+    const R = getExamRem();
+    if (R.enabled) {
+      for (const item of examReminderPlan(ttEntries(), R.leads)) {
+        if (fired[item.key] || item.at > now) continue;
+        fired[item.key] = now; dirty = true;                         // remember it either way: never ring twice
+        if (now - item.at <= (ALERT_GRACE[item.kind] ?? 36e5)) fireAlert({ key: item.key, title: item.title, body: item.body, kind: 'exam' });
+      }
+    }
+
+    if (dirty) {
+      // keep the "already shown" list small (newest 400 entries)
+      const keys = Object.keys(fired);
+      if (keys.length > 400) keys.sort((a, b) => fired[a] - fired[b]).slice(0, keys.length - 400).forEach((k) => delete fired[k]);
+      save();
+      if (page === 'reminders' || page === 'exams') render();
+    }
+    // keep the live status banner / "Finished ✓" labels current while the Exams page is open (once a minute)
+    else if (page === 'exams' && now % 60000 < 15000) render();
+  }
+  setInterval(alertTick, 15000);
+  setTimeout(() => { syncTimetableExams(); alertTick(); }, 1200);   // also repairs links after restoring a backup
+
+  // ---------- Back / forward history
+  let navHist=[],navIdx=-1,navBusy=false;
+  function updateNavBtns(){const b=$('#navBack'),f=$('#navForward');if(b)b.disabled=navIdx<=0;if(f)f.disabled=navIdx>=navHist.length-1;}
+  function pushNav(){
+    window.parent.postMessage({type:'unidesk-page',path:page==='overview'?'/':page==='module'?`/module/${currentModuleId}`:`/${page}`,title:pageTitle()},location.origin);
+    if(navBusy)return;
+    const cur=navHist[navIdx];
+    if(cur&&cur.page===page&&cur.currentModuleId===currentModuleId)return;
+    navHist=navHist.slice(0,navIdx+1);navHist.push({page,currentModuleId,moduleTab});navIdx=navHist.length-1;updateNavBtns();
+  }
+  function goNav(d){
+    const i=navIdx+d;if(i<0||i>=navHist.length)return;
+    navIdx=i;const s=navHist[i];navBusy=true;freshNav=true;
+    page=s.page;currentModuleId=s.currentModuleId;moduleTab=s.moduleTab||'Overview';
+    render();closeSidebar();window.scrollTo({top:0});navBusy=false;updateNavBtns();
+  }
+  $('#navBack').onclick=()=>goNav(-1);$('#navForward').onclick=()=>goNav(1);
+  document.addEventListener('keydown',e=>{if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();goNav(-1);}if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goNav(1);}});
+  document.addEventListener('mouseup',e=>{if(e.button===3){e.preventDefault();goNav(-1);}else if(e.button===4){e.preventDefault();goNav(1);}});
+
+  // ---------- Academic years tree: one delegated handler (always works, even after re-render)
+  $('#academicTree').addEventListener('click',e=>{
+    const y=e.target.closest('[data-year-toggle]');
+    if(y){if(document.body.classList.contains('sb-collapsed')&&window.innerWidth>760){toggleSidebar(false);}const k=y.dataset.yearToggle;openedYears.has(k)?openedYears.delete(k):openedYears.add(k);renderTree();return;}
+    const s=e.target.closest('[data-sem-toggle]');
+    if(s){const k=s.dataset.semToggle,[yy,ss]=k.split('-').map(Number);openedSemesters.has(k)?openedSemesters.delete(k):openedSemesters.add(k);navigateSemester(yy,ss);return;}
+    const m=e.target.closest('[data-open-module]');if(m){navigateModule(m.dataset.openModule);return;}
+    const a=e.target.closest('[data-add-module]');if(a){const [yy,ss]=a.dataset.addModule.split('-');openForm('module',null,{year:Number(yy),semester:Number(ss)});}
+  });
+
+  // Study planner extension: all new records share the original workspace backup.
+  let studyTab='Schedule', scheduleView='Week', studyDate=todayISO(), lessonModule='', lessonYear='', lessonSemester='', profileTab='Overview';
+  let timer={phase:'focus',remaining:25*60,running:false,sessionId:null,rounds:0,focus:25,short:5,long:15,deadline:0,lastTick:0,moduleId:''};
+  const lessonList=()=>state.lessons||[];
+  const taskList=()=>state.studyTasks||[];
+  const focusList=()=>state.focusLog||[];
+  const completedDates=()=>[...lessonList().flatMap(l=>(l.completions||[]).map(d=>d.slice(0,10))),...focusList().map(l=>l.date),...state.sessions.filter(s=>s.completed).map(s=>s.date)];
+  const addDays=(iso,n)=>{const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()+n);return isoOf(d);};
+  const studyButton=(text,attr,primary=false)=>`<button class="button ${primary?'button-primary':'button-secondary'}" ${attr}>${text}</button>`;
+  const metric=(label,value,foot='')=>`<div class="metric-card"><div class="metric-top">${label}</div><div class="metric-value">${value}</div><div class="metric-foot">${foot}</div></div>`;
+  function studyMetrics(){const goals=state.studyGoals||{daily:60,weekly:300,monthly:1200},week=addDays(todayISO(),-(new Date(todayISO()+'T12:00:00').getDay()+6)%7),mins=focusList().filter(l=>l.date>=week).reduce((n,l)=>n+l.seconds/60,0);return `<div class="study-metrics">${metric('FOCUSED THIS WEEK',`${(mins/60).toFixed(1)} <small>h</small>`,`${Math.round(mins)} / ${goals.weekly} minutes`)}${metric('LESSONS COMPLETED',lessonList().filter(l=>lessonStatus(l)==='Completed').length,`${lessonList().reduce((n,l)=>n+(l.completions?.length||0),0)} total completions`)}${metric('TASKS DONE',taskList().filter(t=>t.completed).length,`${taskList().length} total tasks`)}${metric('STUDY STREAK',`${studyStreak(completedDates(),todayISO())} <small>days</small>`,'Consecutive study days')}</div>`;}
+  function renderStudyPlanner(){
+    const tabs=['Schedule','Lessons','Tasks','Focus','Exams','Analytics','Backlog'];
+    return `${renderHeading('YOUR LEARNING WORKSPACE','Study Planner','',studyButton('✦ Smart plan','id="smartPlan"')+studyButton('＋ Study session','data-add="study"',true))}${studyMetrics()}<div class="tabs study-tabs" role="tablist">${tabs.map(t=>`<button class="tab-btn ${studyTab===t?'active':''}" role="tab" aria-selected="${studyTab===t}" data-study-tab="${t}">${t}</button>`).join('')}</div>${studyTab==='Schedule'?renderStudySchedule():studyTab==='Lessons'?renderLessons():studyTab==='Tasks'?renderStudyTasks():studyTab==='Focus'?renderFocus():studyTab==='Exams'?renderRevisionExams():studyTab==='Analytics'?renderStudyAnalytics():renderBacklog()}`;
+  }
+  function sessionRow(s){return `<div class="study-session ${s.completed?'completed':''}"><div class="session-time">${esc(s.startTime||'Any time')}${s.endTime?` – ${esc(s.endTime)}`:''}</div><strong>${esc(s.title)}</strong><small>${esc(moduleName(s.moduleId))}</small>${s.location?`<small>⌖ ${esc(s.location)}</small>`:''}${s.notes?`<p>${esc(s.notes)}</p>`:''}<div class="session-actions"><button class="icon-btn" data-toggle-session="${s.id}" title="${s.completed?'Mark planned':'Mark complete'}" aria-label="${s.completed?'Mark planned':'Mark complete'}">${s.completed?'↶':'✓'}</button><button class="icon-btn" data-edit-session="${s.id}" title="Edit session" aria-label="Edit session">✎</button><button class="icon-btn" data-delete="session:${s.id}" title="Delete session" aria-label="Delete session">×</button></div></div>`;}
+  function renderStudySchedule(){const day=new Date(studyDate+'T12:00:00'),start=addDays(studyDate,-(day.getDay()+6)%7),days=Array.from({length:scheduleView==='Week'?7:1},(_,i)=>scheduleView==='Week'?addDays(start,i):studyDate);return `<div class="study-toolbar"><div class="schedule-nav"><button class="icon-btn" data-study-prev aria-label="Previous ${scheduleView.toLowerCase()}">‹</button><strong>${fmtDate(scheduleView==='Week'?start:studyDate,{day:'numeric',month:'long',year:'numeric'})}</strong><button class="icon-btn" data-study-next aria-label="Next ${scheduleView.toLowerCase()}">›</button>${studyButton('Today','data-study-today')}</div><div class="seg">${['Day','Week'].map(v=>`<button class="${scheduleView===v?'on':''}" data-schedule-view="${v}">${v}</button>`).join('')}</div></div><div class="study-schedule ${scheduleView==='Day'?'day-view':''}">${days.map(date=>{const sessions=state.sessions.filter(s=>s.date===date).sort((a,b)=>(a.startTime||'').localeCompare(b.startTime||''));return `<section class="schedule-day"><div class="schedule-day-head ${date===todayISO()?'today':''}"><small>${fmtDate(date,{weekday:'short'})}</small><strong>${new Date(date+'T12:00:00').getDate()}</strong><span>${sessions.length} sessions</span></div><div class="schedule-day-body">${sessions.map(sessionRow).join('')}${!sessions.length?'<div class="schedule-empty">—</div>':''}<button class="schedule-add" data-study-date-add="${date}" aria-label="Add session on ${date}">＋</button></div></section>`;}).join('')}</div>`;}
+  function visibleLessons(){const mods=activeModules().filter(m=>(!lessonYear||m.year===Number(lessonYear))&&(!lessonSemester||m.semester===Number(lessonSemester)));return lessonList().filter(l=>mods.some(m=>m.id===l.moduleId)&&(!lessonModule||l.moduleId===lessonModule));}
+  function renderLessons(tracker=false){
+    const mods=activeModules().filter(m=>(!lessonYear||m.year===Number(lessonYear))&&(!lessonSemester||m.semester===Number(lessonSemester))),list=visibleLessons();
+    return `<div class="study-toolbar"><div class="lesson-filters"><select aria-label="Academic year" id="lessonYear"><option value="">All years</option>${years.map((y,i)=>`<option value="${i+1}" ${lessonYear==i+1?'selected':''}>${y}</option>`).join('')}</select><select aria-label="Semester" id="lessonSemester"><option value="">All semesters</option>${[1,2].map(s=>`<option value="${s}" ${lessonSemester==s?'selected':''}>Semester ${s}</option>`).join('')}</select><select aria-label="Lesson module" id="lessonModule"><option value="">All modules</option>${mods.map(m=>`<option value="${m.id}" ${lessonModule===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="lesson-toolbar-actions">${studyButton('Clear completed',`id="clearCompletedLessons" ${list.some(l=>lessonStatus(l)==='Completed')?'':'disabled'}`)}${studyButton('＋ Add lesson','data-add="lesson"',true)}</div></div>${tracker?renderStudyAnalytics():''}<div class="lesson-list">${list.length?list.map(l=>{
+      const m=moduleById(l.moduleId),count=l.completions?.length||0,status=lessonStatus(l),done=status==='Completed';
+      return `<article class="lesson-row"><div class="lesson-check ${done?'done':''}">${done?'✓':status==='In Progress'?'◐':'○'}</div><div class="lesson-main"><strong>${esc(l.title)}</strong><small>${esc(m?.name||'Module')} · Year ${m?.year||'—'} · Semester ${m?.semester||'—'}</small>${l.notes?`<p>${esc(l.notes)}</p>`:''}${l.revisionDate?`<small>Next revision · ${fmtDate(l.revisionDate)}</small>`:''}</div>${count?`<span class="lesson-count">x${count} done</span>`:''}<div class="lesson-actions"><select class="lesson-status" data-lesson-status="${l.id}" aria-label="Status for ${esc(l.title)}">${['Not Started','In Progress','Completed'].map(value=>`<option value="${value}" ${status===value?'selected':''}>${value}</option>`).join('')}</select>${studyButton(done?'✓ Complete again':'✓ Complete',`data-complete-lesson="${l.id}"`,true)}<button class="icon-btn" data-reset-lesson="${l.id}" title="Reset to Not Started" aria-label="Reset ${esc(l.title)} to Not Started">↺</button><button class="icon-btn" data-revise-lesson="${l.id}" title="Schedule revision" aria-label="Schedule revision">↻</button><button class="icon-btn" data-edit-lesson="${l.id}" title="Edit lesson" aria-label="Edit lesson">✎</button></div></article>`;
+    }).join(''):emptyState('No lessons yet','',studyButton('＋ Add your first lesson','data-add="lesson"'))}</div>`;
+  }
+  function renderStudyTasks(){return `<div class="study-toolbar"><h2>Study tasks & assignments</h2>${studyButton('＋ Add task','data-add="studyTask"',true)}</div><div class="lesson-list">${taskList().length?taskList().sort((a,b)=>(a.deadline||'9999').localeCompare(b.deadline||'9999')).map(t=>`<article class="lesson-row"><button class="lesson-check ${t.completed?'done':''}" data-study-task-toggle="${t.id}" aria-label="${t.completed?'Reopen':'Complete'} ${esc(t.title)}">${t.completed?'✓':'○'}</button><div class="lesson-main"><strong class="${t.completed?'struck':''}">${esc(t.title)}</strong><small>${esc(moduleName(t.moduleId))} · ${esc(t.kind||'Task')}${t.deadline?` · Due ${fmtDate(t.deadline)}`:''}</small>${t.notes?`<p>${esc(t.notes)}</p>`:''}</div><span class="status-pill ${t.priority==='High'?'red':t.priority==='Medium'?'orange':'gray'}">${esc(t.priority||'Medium')}</span><button class="icon-btn" data-edit-study-task="${t.id}" title="Edit task" aria-label="Edit task">✎</button></article>`).join(''):emptyState('All clear','',studyButton('＋ Create a task','data-add="studyTask"'))}</div>`;}
+  function renderFocus(){return `<div class="focus-layout"><section class="focus-tool"><div class="seg">${[['focus','Focus'],['short','Short break'],['long','Long break']].map(([p,l])=>`<button class="${timer.phase===p?'on':''}" data-focus-phase="${p}">${l}</button>`).join('')}</div><div class="focus-clock" id="focusClock" role="timer">${timerText()}</div><span class="focus-caption">Session ${timer.rounds+1} · ${timer.phase==='focus'?'Focused study':timer.phase==='short'?'Short break':'Long break'}</span><select id="focusModule" aria-label="Focus module"><option value="">General study</option>${activeModules().map(m=>`<option value="${m.id}" ${timer.moduleId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select><div class="focus-actions">${studyButton(timer.running?'Ⅱ Pause':'▶ Start','id="focusStart"',true)}<button class="icon-btn" id="focusReset" title="Reset timer" aria-label="Reset timer">↺</button>${studyButton('Finish session','id="focusFinish"')}</div></section><section class="focus-settings"><h2>Timer settings</h2><form id="focusSettings"><div class="form-grid">${[['focus','Focus minutes'],['short','Short break minutes'],['long','Long break minutes']].map(([p,l])=>`<div class="form-field"><label for="timer-${p}">${l}</label><input id="timer-${p}" type="number" name="${p}" value="${timer[p]}" min="1" max="180" required></div>`).join('')}</div>${studyButton('Save durations','type="submit"')}</form><h3>Today’s focus</h3><div class="focus-total">${Math.floor(focusList().filter(l=>l.date===todayISO()).reduce((n,l)=>n+l.seconds,0)/60)} <small>minutes</small></div><p>${focusList().filter(l=>l.date===todayISO()).length} focus sessions</p></section></div>`;}
+  const timerText=()=>`${String(Math.floor(timer.remaining/60)).padStart(2,'0')}:${String(Math.floor(timer.remaining%60)).padStart(2,'0')}`;
+  function recordFocus(seconds){if(seconds<=0)return;state.focusLog=focusList();const previous=state.focusLog.find(l=>l.sessionId===timer.sessionId&&l.date===todayISO()&&l.moduleId===timer.moduleId);if(previous)previous.seconds+=seconds;else state.focusLog.push({id:uid(),sessionId:timer.sessionId,date:todayISO(),seconds,moduleId:timer.moduleId});save();}
+  function settleTimer(){if(!timer.running)return;const now=Date.now(),elapsed=Math.min(timer.remaining,Math.max(0,(now-timer.lastTick)/1000));if(timer.phase==='focus')recordFocus(elapsed);timer.remaining=Math.max(0,(timer.deadline-now)/1000);timer.lastTick=now;}
+  function finishFocus(){settleTimer();timer.running=false;if(timer.phase==='focus'){timer.rounds++;timer.sessionId=null;const next=timerPhase(timer.rounds,timer.focus,timer.short,timer.long);timer.phase=next.phase;timer.remaining=next.minutes*60;}else{timer.phase='focus';timer.remaining=timer.focus*60;}render();toast(timer.phase==='focus'?'Ready for your next focus session':timer.phase==='long'?'Time for a long break':'Time for a short break');}
+  setInterval(()=>{if(!timer.running)return;const now=Date.now();timer.remaining=Math.max(0,(timer.deadline-now)/1000);const clock=$('#focusClock');if(clock)clock.textContent=timerText();if(timer.remaining===0){if(timer.phase==='focus')recordFocus(Math.max(0,(timer.deadline-timer.lastTick)/1000));timer.lastTick=now;timer.running=false;finishFocus();}else if(now-timer.lastTick>=15000){if(timer.phase==='focus')recordFocus((now-timer.lastTick)/1000);timer.lastTick=now;}},1000);
+  function renderRevisionExams(){const exams=[...state.exams].filter(e=>e.date).sort((a,b)=>a.date.localeCompare(b.date));return `<div class="study-toolbar"><h2>Exam preparation</h2>${studyButton('＋ Add exam','data-add="exam"',true)}</div>${exams.length?exams.map(e=>{const topics=lessonList().filter(l=>l.moduleId===e.moduleId),revised=topics.filter(l=>l.examRevisions?.includes(e.id)).length,days=Math.ceil((new Date(e.date+'T00:00:00')-new Date(todayISO()+'T00:00:00'))/864e5);return `<section class="exam-prep"><div class="study-toolbar"><div><h2>${esc(e.name)}</h2><small>${esc(moduleName(e.moduleId))} · ${fmtDate(e.date)}</small></div><strong class="exam-days">${days>=0?`${days} days left`:'Exam passed'}</strong>${studyButton('Open exam',`data-study-open-exam="${e.id}"`)}</div><div class="goal-bar"><span style="--w:${topics.length?revised/topics.length*100:0}%"></span></div><p>${revised} / ${topics.length} topics revised</p>${topics.map(l=>`<label class="revision-topic"><input type="checkbox" data-exam-topic="${e.id}:${l.id}" ${l.examRevisions?.includes(e.id)?'checked':''}><span>${esc(l.title)}</span></label>`).join('')||'<p class="p-hint">No topics added for this module.</p>'}${studyButton('＋ Add topic',`data-exam-add-topic="${e.moduleId}"`)}</section>`;}).join(''):emptyState('No exams scheduled','',studyButton('＋ Add exam','data-add="exam"'))}`;}
+  function renderStudyAnalytics(){const goals=state.studyGoals||{daily:60,weekly:300,monthly:1200},logs=focusList(),today=todayISO(),days=Array.from({length:7},(_,i)=>addDays(today,-6+i)),values=days.map(d=>logs.filter(l=>l.date===d).reduce((n,l)=>n+l.seconds/60,0)),max=Math.max(1,...values),byModule=activeModules().map(m=>({m,lessons:lessonList().filter(l=>l.moduleId===m.id),minutes:logs.filter(l=>l.moduleId===m.id).reduce((n,l)=>n+l.seconds/60,0)})).filter(x=>x.lessons.length||x.minutes);const productive=values.some(v=>v>0)?fmtDate(days[values.indexOf(Math.max(...values))],{weekday:'long'}):'—';return `<div class="analytics-grid"><section class="analytics-section"><div class="study-toolbar"><h2>Focus this week</h2><span class="tag">Minutes</span></div><div class="study-chart" role="img" aria-label="Daily focused study minutes">${days.map((d,i)=>`<div><strong>${Math.round(values[i])}</strong><div class="study-chart-track"><i style="--bar:${Math.max(2,values[i]/max*100)}%"></i></div><small>${fmtDate(d,{weekday:'short'})}</small></div>`).join('')}</div><p class="p-hint">Most productive day · ${productive}</p></section><section class="analytics-section"><div class="study-toolbar"><h2>Study goals</h2>${studyButton('Edit goals','id="editStudyGoals"')}</div>${[['daily','Today',logs.filter(l=>l.date===today)],['weekly','This week',logs.filter(l=>l.date>=addDays(today,-(new Date(today+'T12:00:00').getDay()+6)%7))],['monthly','This month',logs.filter(l=>l.date.slice(0,7)===today.slice(0,7))]].map(([key,label,list])=>{const mins=list.reduce((n,l)=>n+l.seconds/60,0),target=Number(goals[key]);return `<div class="study-goal"><div><strong>${label}</strong><span>${Math.round(mins)} / ${target} min</span></div><div class="goal-bar"><span style="--w:${Math.min(100,mins/target*100)}%"></span></div></div>`;}).join('')}</section><section class="analytics-section wide"><h2>Subject progress</h2>${byModule.length?byModule.map(({m,lessons,minutes})=>{const done=lessons.filter(l=>lessonStatus(l)==='Completed').length,count=lessons.reduce((n,l)=>n+(l.completions?.length||0),0);return `<div class="subject-progress"><strong>${esc(m.name)}</strong><small>Year ${m.year} · Semester ${m.semester} · ${done}/${lessons.length} lessons · ${count} completions · ${Math.round(minutes)} focused min</small><div class="goal-bar"><span style="--w:${lessons.length?done/lessons.length*100:0}%"></span></div></div>`;}).join(''):'<p class="p-hint">No study activity yet.</p>'}</section></div>`;}
+  function renderBacklog(){const list=lessonList().filter(l=>lessonStatus(l)!=='Completed');return `<div class="study-toolbar"><h2>Backlog</h2>${studyButton('✦ Schedule backlog','id="smartPlan"',true)}</div>${list.map(l=>`<div class="lesson-row"><div class="lesson-main"><strong>${esc(l.title)}</strong><small>${esc(moduleName(l.moduleId))}</small></div>${studyButton('Schedule',`data-revise-lesson="${l.id}"`)}</div>`).join('')||'<p class="p-hint">No unfinished lessons.</p>'}${renderStudyTasks()}`;}
+  function openSmartPlan(){const end=addDays(todayISO(),13);showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>Smart study plan</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="smartPlanForm"><div class="modal-body"><div class="form-grid"><div class="form-field"><label>Start date</label><input type="date" name="start" value="${todayISO()}" required></div><div class="form-field"><label>End date</label><input type="date" name="end" value="${end}" required></div><div class="form-field"><label>Sessions per day</label><input type="number" name="capacity" min="1" max="8" value="2" required></div><div class="form-field"><label>First session starts</label><input type="time" name="startTime" value="17:00" required></div><div class="form-field"><label>Session minutes</label><input type="number" name="minutes" min="10" max="180" value="25" required></div></div><h3>Available days</h3><div class="available-days">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label><input type="checkbox" name="weekday" value="${i}" ${i>0&&i<6?'checked':''}>${d}</label>`).join('')}</div></div><div class="modal-foot">${studyButton('Cancel','type="button" data-close-modal')}${studyButton('Generate plan','type="submit"',true)}</div></form></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#smartPlanForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget),start=f.get('start'),end=f.get('end'),weekdays=f.getAll('weekday').map(Number),capacity=Number(f.get('capacity')),minutes=Number(f.get('minutes')),time=f.get('startTime');if(end<start||!weekdays.length){toast('Choose a valid date range and at least one day.','error');return;}const items=[...lessonList().filter(l=>lessonStatus(l)!=='Completed'&&!state.sessions.some(s=>s.lessonId===l.id&&!s.completed)).map(l=>({id:l.id,title:l.title,moduleId:l.moduleId,lessonId:l.id})),...taskList().filter(t=>!t.completed&&!state.sessions.some(s=>s.taskId===t.id&&!s.completed)).map(t=>({id:t.id,title:t.title,moduleId:t.moduleId,taskId:t.id}))],plan=smartDistribute(items,start,end,weekdays,capacity,state.sessions);const base=Number(time.slice(0,2))*60+Number(time.slice(3));const hhmm=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;let added=0;for(const p of plan.scheduled){let st=base+p.slot*(minutes+5);while(st+minutes<=1440&&state.sessions.some(s=>s.date===p.date&&s.startTime&&hhmm(st)<(s.endTime||hhmm(Number(s.startTime.slice(0,2))*60+Number(s.startTime.slice(3))+(Number(s.duration)||1)*60))&&hhmm(st+minutes)>s.startTime))st+=minutes+5;if(st+minutes>1440)continue;state.sessions.push({...p,id:uid(),type:'Study',completed:false,date:p.date,startTime:hhmm(st),endTime:hhmm(st+minutes),duration:minutes/60,notes:'',createdAt:new Date().toISOString()});added++;}save();closeModal();studyTab='Schedule';if(plan.scheduled[0])studyDate=plan.scheduled[0].date;render();toast(`${added} sessions scheduled · ${items.length-added} remain in backlog`);};}
+  function openGoals(){const g=state.studyGoals||{daily:60,weekly:300,monthly:1200};showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Study goals</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="studyGoalsForm"><div class="modal-body form-grid">${[['daily','Daily minutes'],['weekly','Weekly minutes'],['monthly','Monthly minutes']].map(([k,l])=>`<div class="form-field"><label>${l}</label><input name="${k}" type="number" min="1" value="${g[k]}" required></div>`).join('')}</div><div class="modal-foot">${studyButton('Save goals','type="submit"',true)}</div></form></div>`);$('[data-close-modal]').onclick=closeModal;$('#studyGoalsForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);state.studyGoals={daily:Number(f.get('daily')),weekly:Number(f.get('weekly')),monthly:Number(f.get('monthly'))};save();closeModal();render();};}
+  function bindStudy(){
+    $$('[data-study-tab]').forEach(b=>b.onclick=()=>{studyTab=b.dataset.studyTab;render();});
+    $$('[data-profile-tab]').forEach(b=>b.onclick=()=>{profileTab=b.dataset.profileTab;render();});
+    if($('#smartPlan'))$('#smartPlan').onclick=openSmartPlan;if($('#editStudyGoals'))$('#editStudyGoals').onclick=openGoals;
+    $$('[data-schedule-view]').forEach(b=>b.onclick=()=>{scheduleView=b.dataset.scheduleView;render();});
+    if($('[data-study-prev]'))$('[data-study-prev]').onclick=()=>{studyDate=addDays(studyDate,scheduleView==='Week'?-7:-1);render();};
+    if($('[data-study-next]'))$('[data-study-next]').onclick=()=>{studyDate=addDays(studyDate,scheduleView==='Week'?7:1);render();};
+    if($('[data-study-today]'))$('[data-study-today]').onclick=()=>{studyDate=todayISO();render();};
+    $$('[data-study-date-add]').forEach(b=>b.onclick=()=>openForm('study',null,{date:b.dataset.studyDateAdd}));
+    if($('#lessonYear'))$('#lessonYear').onchange=e=>{lessonYear=e.target.value;lessonModule='';render();};if($('#lessonSemester'))$('#lessonSemester').onchange=e=>{lessonSemester=e.target.value;lessonModule='';render();};if($('#lessonModule'))$('#lessonModule').onchange=e=>{lessonModule=e.target.value;render();};
+    $$('[data-complete-lesson]').forEach(b=>b.onclick=()=>{const i=lessonList().findIndex(l=>l.id===b.dataset.completeLesson);if(i<0)return;state.lessons[i]=completeLesson(state.lessons[i],new Date().toISOString());save();render();toast(`Lesson completed · x${state.lessons[i].completions.length} done`);});
+    $$('[data-lesson-status]').forEach(select=>select.onchange=()=>{const i=lessonList().findIndex(l=>l.id===select.dataset.lessonStatus);if(i<0)return;state.lessons[i]=setLessonStatus(state.lessons[i],select.value,new Date().toISOString());save();render();});
+    $$('[data-reset-lesson]').forEach(b=>b.onclick=()=>{const i=lessonList().findIndex(l=>l.id===b.dataset.resetLesson);if(i<0)return;state.lessons[i]=resetLesson(state.lessons[i]);save();render();toast('Lesson reset to Not Started');});
+    if($('#clearCompletedLessons'))$('#clearCompletedLessons').onclick=()=>{
+      const ids=visibleLessons().filter(l=>lessonStatus(l)==='Completed').map(l=>l.id);if(!ids.length)return;
+      showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Clear completed lessons?</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p>Reset ${ids.length} completed lesson${ids.length===1?'':'s'} in the current list to Not Started? Your lessons and completion history will be kept.</p></div><div class="modal-foot">${studyButton('Cancel','data-close-modal')}${studyButton('Clear completed','id="confirmClearCompleted"',true)}</div></div>`);
+      $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmClearCompleted').onclick=()=>{state.lessons=clearCompletedLessons(lessonList(),ids);save();closeModal();render();toast('Completed lessons reset to Not Started');};
+    };
+    $$('[data-edit-lesson]').forEach(b=>b.onclick=()=>openForm('lesson',b.dataset.editLesson));
+    $$('[data-revise-lesson]').forEach(b=>b.onclick=()=>{const l=lessonList().find(l=>l.id===b.dataset.reviseLesson);if(l)openForm('study',null,{title:`Revise: ${l.title}`,moduleId:l.moduleId,lessonId:l.id,date:addDays(todayISO(),3),duration:25/60});});
+    $$('[data-study-task-toggle]').forEach(b=>b.onclick=()=>{const t=taskList().find(t=>t.id===b.dataset.studyTaskToggle);if(t){t.completed=!t.completed;save();render();}});
+    $$('[data-edit-study-task]').forEach(b=>b.onclick=()=>openForm('studyTask',b.dataset.editStudyTask));
+    $$('[data-exam-add-topic]').forEach(b=>b.onclick=()=>openForm('lesson',null,{moduleId:b.dataset.examAddTopic}));
+    $$('[data-study-open-exam]').forEach(b=>b.onclick=()=>{setPage('exams');openForm('exam',b.dataset.studyOpenExam);});
+    $$('[data-exam-topic]').forEach(b=>b.onchange=()=>{const [examId,id]=b.dataset.examTopic.split(':'),l=lessonList().find(l=>l.id===id);if(l){l.examRevisions=(l.examRevisions||[]).filter(e=>e!==examId);if(b.checked)l.examRevisions.push(examId);save();}});
+    $$('[data-cd-go]').forEach(b=>b.onclick=()=>{const [kind,id]=b.dataset.cdGo.split(':');const c=kind==='countdown'?state.countdowns.find(c=>c.id===id):null;if(c?.targetId){const [k,target]=c.targetId.split(':');if(k==='studyTask'){setPage('planner');studyTab='Tasks';render();openForm('studyTask',target);}else{setPage(k==='assignment'?'assignments':k==='exam'?'exams':k==='event'?'calendar':'planner');openForm(k,target);}return;}if(kind==='countdown'&&c?.moduleId){navigateModule(c.moduleId);moduleTab='Countdowns';render();openForm('countdown',id);}else{if(kind==='studyTask'||kind==='study'){studyTab=kind==='studyTask'?'Tasks':'Schedule';setPage('planner');}else setPage(kind==='assignment'?'assignments':kind==='exam'?'exams':'calendar');openForm(kind,id);}});
+    if($('#focusModule'))$('#focusModule').onchange=e=>{settleTimer();timer.moduleId=e.target.value;};
+    if($('#focusStart'))$('#focusStart').onclick=()=>{if(timer.running){settleTimer();timer.running=false;}else{timer.sessionId=timer.sessionId||uid();timer.deadline=Date.now()+timer.remaining*1000;timer.lastTick=Date.now();timer.running=true;}render();};
+    if($('#focusReset'))$('#focusReset').onclick=()=>{settleTimer();timer.running=false;timer.sessionId=null;timer.remaining=timer[timer.phase]*60;render();};
+    if($('#focusFinish'))$('#focusFinish').onclick=finishFocus;
+    $$('[data-focus-phase]').forEach(b=>b.onclick=()=>{settleTimer();timer.running=false;timer.phase=b.dataset.focusPhase;timer.remaining=timer[timer.phase]*60;render();});
+    if($('#focusSettings'))$('#focusSettings').onsubmit=e=>{e.preventDefault();settleTimer();timer.running=false;const f=new FormData(e.currentTarget);for(const k of ['focus','short','long'])timer[k]=Number(f.get(k));timer.remaining=timer[timer.phase]*60;state.timerSettings={focus:timer.focus,short:timer.short,long:timer.long};save();render();toast('Timer durations saved');};
+  }
+  formSpecs.lesson={title:'Lesson',collection:'lessons',fields:[['title','Lesson / topic title','text',true],['moduleId','Module (year & semester)','module',true],['notes','Quick notes','textarea',false],['revisionDate','Next revision date','date',false]]};
+  formSpecs.studyTask={title:'Study task',collection:'studyTasks',fields:[['title','Task title','text',true],['moduleId','Subject','module',true],['kind','Task type','select',true,[['Lecture','Complete lecture'],['Exercises','Solve exercises'],['Report','Prepare report'],['Revision','Revise lesson']]],['priority','Priority','select',true,[['Low','Low'],['Medium','Medium'],['High','High']]],['deadline','Deadline','date',false],['completed','Completed','checkbox',false],['notes','Quick notes','textarea',false]]};
+  formSpecs.study.fields.splice(5,0,['endTime','End time','time',false],['location','Study location','text',false]);
+  formSpecs.countdown.fields.push(['targetId','Open linked item','select',false,[['','Countdown details'],...state.assignments.map(a=>[`assignment:${a.id}`,`Assignment: ${a.title}`]),...state.exams.map(e=>[`exam:${e.id}`,`Exam: ${e.name}`]),...state.events.map(e=>[`event:${e.id}`,`Event: ${e.title}`]),...taskList().map(t=>[`studyTask:${t.id}`,`Task: ${t.title}`]),...state.sessions.map(s=>[`study:${s.id}`,`Session: ${s.title}`])]]);
+  const storedTimer=state.timerSettings;if(storedTimer){Object.assign(timer,storedTimer);timer.remaining=timer.focus*60;}
+  document.addEventListener('click',e=>{if(e.target.closest('[data-cloud-login]'))window.parent.postMessage({type:'unidesk-auth'},location.origin);});
+  const bridgePending=new Map();let cloudUser=null;
+  const cloudRequest=(operation,id,blob)=>new Promise((resolve,reject)=>{const requestId=uid();bridgePending.set(requestId,{resolve,reject});window.parent.postMessage({type:'unidesk-file',requestId,operation,id,blob},location.origin);setTimeout(()=>{if(bridgePending.has(requestId)){bridgePending.delete(requestId);reject(new Error('Cloud file request timed out'));}},30000);});
+  const localPut=putBlob,localGet=getBlob,localDelete=deleteBlob;
+  putBlob=async(id,file)=>cloudUser?cloudRequest('put',id,file):localPut(id,file);
+  getBlob=async(id)=>cloudUser?cloudRequest('get',id):localGet(id);
+  deleteBlob=async(id)=>cloudUser?cloudRequest('delete',id):localDelete(id);
+  window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==window.parent)return;const msg=e.data;if(msg?.type==='unidesk-request-ready'){window.parent.postMessage({type:'unidesk-ready',data:state},location.origin);return;}if(msg?.type==='unidesk-file-result'){const p=bridgePending.get(msg.requestId);if(p){bridgePending.delete(msg.requestId);msg.error?p.reject(new Error(msg.error)):p.resolve(msg.blob);}return;}if(msg?.type==='unidesk-cloud'){timer.running=false;timer.sessionId=null;cloudUser=msg.userId;if(msg.data){state={...initialState(),...msg.data};if(state.timerSettings){Object.assign(timer,state.timerSettings);timer.remaining=timer.focus*60;}applyAppearance();loadBgImage();applySidebar();render();if(msg.initialize)save();}else if(cloudUser){save();}const status=$('#cloudStatus');if(status)status.textContent=cloudUser?'CLOUD':'LOCAL';const btn=$('[data-cloud-login]');if(btn)btn.textContent=cloudUser?'Account & sync':'Sign in to sync';}if(msg?.type==='unidesk-cloud-status'){const status=$('#cloudStatus');if(status)status.textContent=msg.status;if(msg.error)toast(msg.error,'error');}if(msg?.type==='unidesk-navigate'){const path=msg.path.replace(/^\//,'');if(path.startsWith('module/'))navigateModule(path.slice(7));else setPage(path||'overview');}});
+  window.parent.postMessage({type:'unidesk-ready',data:state},location.origin);
+
+  // Ensure the first app render reflects the persisted theme.
+  applyAppearance();loadBgImage();applySidebar();setTimeout(()=>{checkReminders();updateBell();},400);setInterval(updateBell,30000);
+  if(['assignments','calendar','timetable','planner','notes'].includes(state.settings.startPage))page=state.settings.startPage;
+  restoreWorkspaceView();
+  window.addEventListener('beforeunload',()=>{captureWorkspace();save();});
+  const requested=new URLSearchParams(location.search).get('page');if(requested){if(requested.startsWith('module/')){page='module';currentModuleId=requested.slice(7);}else page=requested;}
+  render();
+})();

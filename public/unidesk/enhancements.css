@@ -1,0 +1,1071 @@
+/* UniDesk study system: semantic roles follow the selected appearance. */
+:root {
+  --study-positive: oklch(0.79 0.13 166);
+  --study-positive-ink: oklch(0.22 0.04 166);
+  --study-surface: var(--surface);
+  --study-border: var(--line-strong);
+  --study-highlight: color-mix(in oklch, var(--accent) 14%, var(--surface));
+  --study-on-accent: oklch(0.99 0 0);
+  --study-shadow: 0 8px 24px oklch(0.1 0.01 265 / 0.18);
+  --dim: oklch(0.75 0.025 265);
+  --soft: oklch(0.84 0.02 265);
+  --muted: var(--dim);
+  --muted-2: var(--dim);
+}
+.light-mode {
+  --dim: oklch(0.43 0.03 265);
+  --soft: oklch(0.35 0.025 265);
+  --muted: var(--dim);
+  --muted-2: var(--dim);
+  --study-positive: oklch(0.47 0.12 166);
+}
+body {
+  --study-highlight: color-mix(in oklch, var(--accent) 14%, var(--surface));
+  --study-surface: var(--surface);
+  --study-border: var(--line-strong);
+}
+.clock-txt strong,
+.clock-txt small,
+.storage-card strong {
+  color: var(--bright);
+}
+.exam-prep .goal-bar span,
+.subject-progress .goal-bar span,
+.study-goal .goal-bar span {
+  animation: none;
+  width: var(--w);
+}
+* {
+  letter-spacing: 0 !important;
+}
+button,
+input,
+select,
+textarea {
+  font-size: 14px;
+}
+button {
+  touch-action: manipulation;
+}
+.icon-btn:disabled {
+  opacity: 0.55;
+}
+.brand-mark {
+  background: var(--accent) !important;
+  box-shadow: var(--study-shadow);
+}
+.brand-copy small,
+.nav-section-label {
+  font-size: 11px;
+}
+.module-link {
+  font-size: 14px;
+}
+.module-mini-code {
+  font-size: 12px !important;
+}
+.nav-item {
+  font-size: 15px;
+}
+.nav-item.active,
+.module-link.active,
+.filter-chip.active {
+  color: var(--accent-ink);
+}
+.clock,
+.storage-card,
+.workspace-header {
+  background: var(--study-highlight) !important;
+}
+.clock-ico,
+.metric-icon,
+.list-icon,
+.file-type,
+.empty-symbol,
+.workspace-icon {
+  color: var(--accent-ink);
+  background: var(--study-highlight);
+}
+.button-primary {
+  background: var(--accent);
+  color: var(--study-on-accent);
+}
+.button-glass {
+  color: var(--bright);
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+.text-link,
+.eyebrow,
+.spark {
+  color: var(--accent-ink);
+}
+.hero-blob,
+.metric-glow,
+.hero-grid {
+  display: none;
+}
+.hero {
+  border-radius: 8px;
+  background: var(--study-highlight);
+  box-shadow: none;
+  min-height: 320px;
+  padding: 32px;
+  grid-template-columns: minmax(0, 1.3fr) minmax(220px, 0.7fr);
+}
+.hero-title {
+  font-size: 46px;
+  color: var(--bright);
+}
+.hero-hello,
+.hero-type,
+.hero-eyebrow,
+.hero-chip {
+  color: var(--bright);
+}
+.grad-text {
+  background: none;
+  color: var(--accent-ink);
+}
+.hero-chip {
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+.hero-orbit {
+  max-width: 240px;
+}
+.hero-visual {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  width: min(100%, 300px);
+  justify-self: center;
+  min-width: 0;
+}
+.hero-visual .hero-orbit {
+  width: 240px;
+  height: 240px;
+}
+.hero-visual > .float-card.f2 {
+  position: static;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  animation: none;
+  overflow-wrap: anywhere;
+}
+.lesson-toolbar-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lesson-actions {
+  flex-wrap: wrap;
+}
+.lesson-status {
+  background: var(--surface-2);
+  color: var(--bright);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 8px;
+  max-width: 100%;
+}
+.float-card {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  box-shadow: var(--study-shadow);
+}
+.float-card strong,
+.float-card small,
+.float-card span {
+  color: var(--bright);
+}
+.hero-orbit .sat {
+  background: var(--surface-2);
+}
+.float-card.f2 {
+  max-width: 220px;
+  right: -10%;
+  bottom: -8%;
+}
+.core {
+  background: var(--accent);
+  box-shadow: var(--study-shadow);
+}
+.float-card .button {
+  font-size: 12px;
+  height: 30px;
+}
+.hero-fx {
+  display: none;
+}
+.ring {
+  border-color: var(--accent);
+}
+.panel,
+.st-card,
+.p-sec,
+.calendar-panel,
+.exam-prep,
+.analytics-section,
+.focus-tool,
+.focus-settings {
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  background: transparent !important;
+  box-shadow: none;
+}
+.metric-card,
+.kpi,
+.module-card,
+.module-list-card,
+.cd-card,
+.lesson-row,
+.pt-row,
+.study-session {
+  border-radius: 8px;
+}
+.kpi-val {
+  font-size: 40px;
+}
+.kpi-ico {
+  animation: none;
+}
+.pf-hero {
+  border-radius: 8px;
+  background: var(--study-highlight);
+  box-shadow: none;
+}
+.pf-id h1,
+.pf-id p,
+.pf-id small,
+.pf-date strong,
+.pf-date small {
+  color: var(--bright);
+}
+.pf-id h1 {
+  font-size: 40px;
+}
+.pf-date {
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+.cd-card {
+  --c: var(--accent) !important;
+}
+.cd-box {
+  background: var(--surface-3);
+  border-radius: 8px;
+}
+.cd-box strong {
+  color: var(--bright);
+}
+.cd-box small {
+  color: var(--soft);
+  font-size: 12px;
+}
+.cd-grid.past {
+  opacity: 1;
+}
+.cd-go {
+  margin-top: 12px;
+  width: 100%;
+}
+.p-bar.plan,
+.bar-fill.plan {
+  background: var(--accent);
+  opacity: 1;
+}
+.p-bar.done,
+.bar-fill.done {
+  background: var(--study-positive);
+}
+.goal-bar span,
+.module-progress span {
+  background: var(--accent);
+}
+.calendar-day.today,
+.calendar-day.selected,
+.calendar-day.selected.today {
+  background: var(--study-highlight);
+  border-color: var(--accent);
+}
+.calendar-day {
+  opacity: 1;
+}
+.calendar-day.muted {
+  opacity: 0.7;
+}
+.calendar-layout,
+.calendar-layout.calendar-panel {
+  min-width: 0;
+}
+.calendar-layout {
+  grid-template-columns: minmax(0, 1fr) 245px;
+}
+.study-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 28px;
+}
+.study-metrics .metric-card {
+  background: var(--surface-2);
+  padding: 18px;
+}
+.study-metrics .metric-top {
+  font-size: 11px;
+  font-weight: 700;
+}
+.metric-value small {
+  font-size: 16px;
+  color: var(--soft);
+}
+.study-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 20px 0;
+}
+.study-toolbar h2,
+.analytics-section h2,
+.focus-settings h2 {
+  font: 700 20px Manrope;
+  margin: 0;
+  color: var(--bright);
+}
+.study-toolbar h2 + h2 {
+  margin-top: 10px;
+}
+.study-tabs {
+  gap: 8px;
+}
+.study-tabs .tab-btn {
+  font-size: 14px;
+}
+.schedule-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.schedule-nav strong {
+  font-size: 15px;
+  min-width: 170px;
+  text-align: center;
+}
+.study-schedule {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(120px, 1fr));
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  min-height: 390px;
+}
+.study-schedule.day-view {
+  grid-template-columns: 1fr;
+}
+.schedule-day {
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.schedule-day:last-child {
+  border-right: 0;
+}
+.schedule-day-head {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 3px;
+  padding: 15px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.schedule-day-head.today {
+  background: var(--study-highlight);
+  color: var(--accent-ink);
+}
+.schedule-day-head small {
+  font-size: 12px;
+  text-transform: uppercase;
+}
+.schedule-day-head strong {
+  font: 700 25px Manrope;
+}
+.schedule-day-head span {
+  font-size: 11px;
+  color: var(--soft);
+}
+.schedule-day-body {
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
+.schedule-empty {
+  display: grid;
+  place-items: center;
+  height: 150px;
+  color: var(--dim);
+}
+.schedule-add {
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+  color: var(--accent-ink);
+  font-size: 22px;
+  height: 36px;
+  border-radius: 6px;
+  width: 100%;
+}
+.study-session {
+  background: var(--study-highlight);
+  border-left: 3px solid var(--accent);
+  padding: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.study-session strong {
+  font-size: 13px;
+  display: block;
+}
+.study-session small,
+.study-session p {
+  font-size: 11px;
+  color: var(--soft);
+  display: block;
+  margin: 4px 0;
+}
+.session-time {
+  color: var(--accent-ink);
+  font: 600 11px ui-monospace;
+  margin-bottom: 7px;
+}
+.session-actions {
+  display: flex;
+  gap: 3px;
+  justify-content: flex-end;
+}
+.session-actions .icon-btn {
+  height: 26px;
+  width: 26px;
+  font-size: 16px;
+}
+.study-session.completed {
+  border-left-color: var(--study-positive);
+}
+.lesson-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lesson-filters select,
+.focus-tool select {
+  background: var(--surface-2);
+  color: var(--bright);
+  border: 1px solid var(--line-strong);
+  padding: 10px;
+  border-radius: 6px;
+  max-width: 260px;
+  min-width: 130px;
+}
+.lesson-list {
+  display: grid;
+  gap: 10px;
+}
+.lesson-row {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.lesson-check {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--soft);
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+}
+.lesson-check.done {
+  background: color-mix(in oklch, var(--study-positive) 15%, var(--surface));
+  color: var(--study-positive);
+  border-color: var(--study-positive);
+}
+.lesson-main {
+  flex: 1;
+  min-width: 0;
+}
+.lesson-main strong {
+  display: block;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  color: var(--bright);
+}
+.lesson-main small {
+  display: block;
+  font-size: 12px;
+  color: var(--soft);
+  margin-top: 4px;
+}
+.lesson-main p {
+  font-size: 13px;
+  color: var(--dim);
+  margin: 6px 0;
+}
+.lesson-count {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--study-positive);
+  font-weight: 700;
+}
+.lesson-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.lesson-actions .button {
+  font-size: 12px;
+  padding: 0 12px;
+}
+.struck {
+  text-decoration: line-through;
+}
+.focus-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 40px;
+}
+.focus-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 36px 20px;
+}
+.focus-clock {
+  font:
+    700 96px/1.25 ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--bright);
+  margin: 25px 0 8px;
+}
+.focus-caption {
+  font-size: 14px;
+  color: var(--dim);
+  margin-bottom: 24px;
+}
+.focus-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 26px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.focus-actions .button-primary {
+  min-width: 130px;
+}
+.focus-settings {
+  padding: 26px 0;
+}
+.focus-settings form {
+  margin: 24px 0 32px;
+}
+.focus-settings form .button {
+  margin-top: 20px;
+}
+.focus-total {
+  font: 700 42px Manrope;
+  color: var(--accent-ink);
+}
+.focus-total small {
+  font-size: 16px;
+}
+.focus-settings p {
+  color: var(--dim);
+}
+.exam-prep {
+  padding: 20px 0;
+  margin-bottom: 20px;
+}
+.exam-days {
+  font: 700 20px Manrope;
+  color: var(--accent-ink);
+}
+.revision-topic {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  color: var(--bright);
+  font-size: 14px;
+}
+.revision-topic input {
+  accent-color: var(--accent);
+  width: 18px;
+  height: 18px;
+}
+.exam-prep p {
+  color: var(--dim);
+  font-size: 13px;
+}
+.analytics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 32px;
+}
+.analytics-section {
+  padding: 18px 0;
+}
+.analytics-section.wide {
+  grid-column: 1/-1;
+}
+.study-chart {
+  display: flex;
+  gap: 14px;
+  height: 215px;
+  padding: 20px 0;
+}
+.study-chart > div {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.study-chart strong,
+.study-chart small {
+  font-size: 12px;
+  color: var(--soft);
+}
+.study-chart-track {
+  flex: 1;
+  width: 100%;
+  max-width: 40px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--surface-3);
+  border-radius: 4px;
+}
+.study-chart-track i {
+  height: var(--bar);
+  width: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+}
+.study-goal {
+  margin: 22px 0;
+}
+.study-goal > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.study-goal span {
+  color: var(--dim);
+}
+.study-goal .goal-bar span {
+  background: var(--accent);
+}
+.subject-progress {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.subject-progress strong,
+.subject-progress small {
+  display: block;
+}
+.subject-progress small {
+  font-size: 12px;
+  color: var(--dim);
+  margin: 7px 0 12px;
+}
+.available-days {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.available-days label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+.available-days input {
+  accent-color: var(--accent);
+}
+.modal {
+  border-radius: 8px;
+}
+.form-field label {
+  color: var(--soft);
+  font-size: 13px;
+}
+.form-field input,
+.form-field select,
+.form-field textarea {
+  font-size: 14px;
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+.toast {
+  font-size: 14px;
+}
+.study-tool .seg {
+  animation: none;
+}
+.study-toolbar .seg {
+  animation: none;
+}
+@media (max-width: 1100px) {
+  .hero {
+    grid-template-columns: 1fr;
+  }
+  .hero-orbit,
+  .hero-visual {
+    display: none;
+  }
+  .study-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lesson-row {
+    flex-wrap: wrap;
+  }
+  .lesson-main {
+    min-width: 180px;
+  }
+  .lesson-actions {
+    margin-left: auto;
+  }
+  .calendar-layout {
+    grid-template-columns: 1fr;
+  }
+  .calendar-side {
+    grid-template-columns: 1fr 1fr;
+  }
+  .focus-clock {
+    font-size: 78px;
+  }
+  .analytics-grid {
+    gap: 20px;
+  }
+  .topbar-left {
+    gap: 8px;
+  }
+  .clock {
+    padding: 5px 8px;
+  }
+  .clock-ico {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .hero-title {
+    font-size: 36px;
+  }
+  .hero {
+    min-height: 260px;
+    padding: 25px 22px;
+  }
+  .hero-title {
+    margin-top: 14px;
+  }
+  .focus-layout,
+  .analytics-grid {
+    grid-template-columns: 1fr;
+  }
+  .focus-tool {
+    padding: 28px 0;
+  }
+  .focus-clock {
+    font-size: 72px;
+  }
+  .lesson-row {
+    padding: 14px;
+    gap: 10px;
+  }
+  .lesson-main {
+    min-width: 150px;
+  }
+  .lesson-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .lesson-filters {
+    width: 100%;
+  }
+  .lesson-filters select {
+    min-width: 0;
+    flex: 1;
+    max-width: 100%;
+    width: 100%;
+  }
+  .study-toolbar {
+    gap: 12px;
+  }
+  .schedule-nav {
+    flex-wrap: wrap;
+  }
+  .schedule-nav strong {
+    min-width: 150px;
+    font-size: 13px;
+  }
+  .study-metrics {
+    gap: 8px;
+  }
+  .study-metrics .metric-card {
+    padding: 14px;
+  }
+  .study-metrics .metric-top {
+    font-size: 10px;
+  }
+  .study-metrics .metric-value {
+    font-size: 28px;
+  }
+  .topbar-left .clock {
+    display: none;
+  }
+  .topbar-left .breadcrumbs {
+    max-width: 120px;
+  }
+  .topbar-actions {
+    gap: 3px;
+  }
+  .topbar-actions .icon-btn {
+    height: 34px;
+    width: 34px;
+  }
+  .topbar-actions .search-wrap {
+    width: 30px;
+  }
+  .pf-id h1 {
+    font-size: 30px;
+  }
+  .pf .p-sec {
+    padding: 20px 0;
+  }
+  .calendar-side {
+    grid-template-columns: 1fr;
+  }
+  .cd-card.mini .cd-box strong {
+    font-size: 25px;
+  }
+  .exam-days {
+    font-size: 16px;
+  }
+  .st-card {
+    padding: 22px 0;
+  }
+  .st-row {
+    flex-wrap: wrap;
+  }
+  .study-session {
+    min-height: 120px;
+  }
+}
+
+
+/* =====================================================================
+   PERFORMANCE — keeps the dashboard and every tab switch fast.
+   Same look, far less GPU/CPU work per frame.
+   ===================================================================== */
+/* Glowing blobs: radial gradients instead of huge blurred layers */
+.hero-blob{filter:none!important;will-change:transform;background:radial-gradient(circle at 50% 50%,var(--blobc,#5b7bff) 0%,transparent 68%)!important}
+.hero-blob.b1{--blobc:var(--accent);opacity:.55}
+.hero-blob.b2{--blobc:var(--accent-2);opacity:.5}
+.hero-blob.b3{--blobc:#22c9d6;opacity:.35;animation:none!important}
+/* Nothing that repaints every frame: no moving masks, gradients or glows */
+.hero-grid{animation:none!important}
+.grad-text{animation:none!important;background-size:100% 100%!important}
+.kpi-line{animation:none!important;background-size:100% 100%!important}
+.goal-bar span{animation:growW 1s ease-out backwards!important}
+.wk-day.today{animation:none!important;box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 35%,transparent)}
+.pulse-dot,.clock-ico::after{animation:none!important;box-shadow:0 0 8px rgba(91,211,160,.7)!important}
+.p-avatar::before{filter:none!important}
+/* Frosted glass is expensive on top of moving content — use solid tints there */
+.hero-chip,.button-glass,.float-card,.pf-date{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.hero-chip{background:rgba(255,255,255,.13)!important}
+.float-card{background:rgba(26,32,78,.78)!important}
+.pf-date{background:rgba(255,255,255,.14)!important}
+.button-glass{background:rgba(255,255,255,.14)!important}
+.has-bg .tick-chip,.has-bg .cd-box,.has-bg .photo-item,.has-bg .st-tabs,.has-bg .page-heading>div:first-child{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+/* Cap glass blur radius: big radii cost a lot and look the same */
+.has-bg .sidebar,.has-bg .topbar{-webkit-backdrop-filter:blur(min(var(--gblur,14px),14px)) saturate(1.1)!important;backdrop-filter:blur(min(var(--gblur,14px),14px)) saturate(1.1)!important}
+.has-bg .panel,.has-bg .kpi,.has-bg .module-card,.has-bg .module-list-card,.has-bg .calendar-panel,.has-bg .st-card,.has-bg .cd-card,.has-bg .empty-card,.has-bg .modal{-webkit-backdrop-filter:blur(min(var(--gblur,14px),16px))!important;backdrop-filter:blur(min(var(--gblur,14px),16px))!important}
+/* Moving parts run on the GPU compositor only */
+.ticker-track,.ring,.sat,.core,.wave,.float-card{will-change:transform}
+.ticker{contain:layout paint}
+.hero{contain:layout paint}
+/* Quick page entrances: short, small stagger, never a long wait */
+.reveal{animation-duration:.38s!important;animation-delay:calc(min(var(--i,0),6)*35ms)!important}
+.wk-day{animation-duration:.35s!important;animation-delay:calc(var(--i,0)*25ms + 150ms)!important}
+.bar-fill,.p-bar,.p-hrow em,.mb i{animation-duration:.55s!important;animation-delay:calc(var(--i,0)*40ms + 150ms)!important}
+/* Below-the-fold dashboard sections are only rendered once they scroll into view */
+.dashboard-grid,.two-panels,.section-block{content-visibility:auto;contain-intrinsic-size:auto 420px}
+/* Pause every decorative loop while the window is in the background */
+body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-state:paused!important}
+
+/* =====================================================================
+   v8 — EXAM TIMETABLE + NOTIFICATIONS & REMINDERS
+   Sections: banner · tabs · PDF drop zone · timetable list · alarm ring
+             window · reminders page (sound, alarms, exam plan, log)
+   Colours come from the theme variables (--accent, --surface, --line,
+   --bright, --dim ...) so every theme/background keeps working.
+   ===================================================================== */
+
+/* ---------- Status banner on the Exams page ("exam over", "all done"...) ---------- */
+.exam-banner{display:flex;align-items:center;gap:18px;padding:18px 22px;margin-bottom:20px;border-radius:20px;border:1px solid var(--line);background:var(--surface-2);flex-wrap:wrap}
+.exam-banner .eb-icon{font-size:30px;line-height:1}
+.exam-banner .eb-txt{display:flex;flex-direction:column;gap:3px;flex:1;min-width:220px}
+.exam-banner .eb-txt strong{font:800 19px Manrope,'DM Sans',system-ui,sans-serif;color:var(--bright)}
+.exam-banner .eb-txt span{font-size:15px;color:var(--soft)}
+.exam-banner .eb-side{display:flex;flex-direction:column;gap:6px;min-width:190px}
+.eb-bar{height:9px;border-radius:99px;background:var(--track);overflow:hidden}
+.eb-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+.eb-count{font-size:12.5px;color:var(--dim);text-align:right}
+.exam-banner.live{background:linear-gradient(120deg,color-mix(in srgb,var(--warn) 22%,var(--surface-2)),var(--surface-2));border-color:color-mix(in srgb,var(--warn) 45%,transparent)}
+.exam-banner.between{border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:linear-gradient(120deg,color-mix(in srgb,var(--ok) 14%,var(--surface-2)),var(--surface-2))}
+.exam-banner.done{background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 30%,var(--surface-2)),color-mix(in srgb,var(--accent-2) 22%,var(--surface-2)));border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+.exam-banner.live .eb-icon{animation:floaty 2s ease-in-out infinite}
+.exam-tabs{margin-bottom:22px}
+.tab-badge.ok{background:var(--ok);color:#0b0d14}
+.tag.ok{background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ok)}
+.cd-stats .warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+
+/* ---------- PDF drop zone ---------- */
+.tt-drop{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:38px 22px;border:2px dashed var(--line-strong);border-radius:22px;background:var(--surface-2);cursor:pointer;transition:.18s}
+.tt-drop:hover,.tt-drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface-2));transform:translateY(-2px)}
+.tt-drop strong{font:800 19px Manrope,'DM Sans',system-ui,sans-serif;color:var(--bright)}
+.tt-drop small{font-size:14.5px;color:var(--dim);max-width:46ch}
+.tt-drop-ico{height:64px;width:64px;border-radius:20px;display:grid;place-items:center;color:var(--accent-ink);background:color-mix(in srgb,var(--accent) 18%,transparent)}
+.tt-replace .tt-drop{padding:20px;flex-direction:row;justify-content:center;gap:14px;margin-top:22px}
+.tt-replace .tt-drop-ico{height:44px;width:44px;border-radius:14px}
+.tt-replace .tt-drop strong{font-size:16px}.tt-replace .tt-drop small{display:none}
+.tt-how{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:22px 0}
+.tt-how div{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:16px;background:var(--surface-2);border:1px solid var(--line);font-size:14.5px;color:var(--soft)}
+.tt-how b{display:grid;place-items:center;height:30px;width:30px;flex:none;border-radius:50%;background:var(--accent);color:#fff;font-size:14px}
+@media(max-width:900px){.tt-how{grid-template-columns:1fr 1fr}}
+.tt-busy{display:flex;flex-direction:column;align-items:center;gap:10px;padding:60px 20px;border-radius:22px;background:var(--surface-2);border:1px solid var(--line);color:var(--soft)}
+.tt-busy strong{color:var(--bright);font-size:18px}
+.spinner{height:44px;width:44px;border-radius:50%;border:4px solid var(--track);border-top-color:var(--accent);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- Timetable header, toolbar and alerts ---------- */
+.tt-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.tt-file{display:flex;align-items:center;gap:14px}
+.tt-file strong{display:block;font-size:16.5px;color:var(--bright);overflow-wrap:anywhere}
+.tt-file small{font-size:13.5px;color:var(--dim)}
+.tt-file-ico{height:48px;width:48px;border-radius:14px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent-ink);flex:none}
+.tt-actions,.tt-toolbar>div{display:flex;gap:10px;flex-wrap:wrap}
+.tt-toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:0 0 16px}
+.tt-alert{padding:13px 16px;border-radius:14px;margin-bottom:12px;font-size:14.5px;background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--bright);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent)}
+.tt-alert.error{background:color-mix(in srgb,var(--bad) 14%,transparent);border-color:color-mix(in srgb,var(--bad) 40%,transparent)}
+
+/* ---------- Timetable list: one block per day, one row per exam ---------- */
+.tt-day{border:1px solid var(--line);border-radius:20px;background:var(--surface-2);overflow:hidden;margin-bottom:16px}
+.tt-day-head{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;background:var(--surface-3);border-bottom:1px solid var(--line)}
+.tt-day-head strong{font:800 16px Manrope,'DM Sans',system-ui,sans-serif;color:var(--bright)}
+.tt-day-head span{font-size:13px;color:var(--dim)}
+.tt-row{display:grid;grid-template-columns:58px 118px minmax(0,1.5fr) minmax(0,1.1fr) 130px 42px;gap:14px;align-items:center;padding:15px 20px;border-bottom:1px solid var(--line);border-left:4px solid transparent;transition:background .15s,opacity .15s}
+.tt-row:last-child{border-bottom:0}
+.tt-row.on{border-left-color:var(--m,var(--accent));background:color-mix(in srgb,var(--m,var(--accent)) 7%,transparent)}
+.tt-row:not(.on){opacity:.72}
+.tt-row.on.st-done{opacity:.6}
+.tt-time strong{display:block;font-size:15.5px;color:var(--bright);font-variant-numeric:tabular-nums}
+.tt-time small{font-size:12.5px;color:var(--dim)}
+.tt-main strong{display:block;font-size:16px;color:var(--bright)}
+.tt-main small{font-size:13px;color:var(--dim)}
+.tt-link .select-small{max-width:100%;width:100%}
+.tt-status{font-size:12.5px;font-weight:700;padding:5px 11px;border-radius:99px;text-align:center;background:var(--surface-3);color:var(--soft);white-space:nowrap}
+.tt-status.live{background:color-mix(in srgb,var(--warn) 24%,transparent);color:var(--warn);animation:pulseOp 1.6s ease-in-out infinite}
+.tt-status.today{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent-ink)}
+.tt-status.done{background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ok)}
+@keyframes pulseOp{50%{opacity:.55}}
+@media(max-width:1000px){.tt-row{grid-template-columns:52px 1fr 42px;grid-template-areas:'sw main edit' 'sw time st' 'sw link link'}.tt-switch{grid-area:sw}.tt-time{grid-area:time}.tt-main{grid-area:main}.tt-link{grid-area:link}.tt-status{grid-area:st;justify-self:start}.tt-row .icon-btn{grid-area:edit}}
+
+/* ---------- "Alarm is ringing" window ---------- */
+.alarm-ring{position:fixed;inset:0;z-index:300;display:grid;place-items:center;background:rgba(5,8,20,.72);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:popIn .25s ease-out}
+.alarm-card{width:min(440px,calc(100vw - 32px));padding:34px 30px 28px;border-radius:28px;text-align:center;background:var(--surface);border:1px solid var(--line-strong);box-shadow:0 40px 100px rgba(0,0,0,.55)}
+.alarm-bell{height:78px;width:78px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,var(--accent),var(--accent-2));animation:ringShake .6s ease-in-out infinite}
+@keyframes ringShake{0%,100%{transform:rotate(0)}20%{transform:rotate(-14deg)}40%{transform:rotate(12deg)}60%{transform:rotate(-8deg)}80%{transform:rotate(6deg)}}
+.alarm-card small{display:block;font-size:15px;color:var(--dim);margin-bottom:6px}
+.alarm-card h2{font:800 28px Manrope,'DM Sans',system-ui,sans-serif;margin:0 0 8px;color:var(--bright);overflow-wrap:anywhere}
+.alarm-card p{margin:0 0 6px;color:var(--soft);font-size:16px}
+.alarm-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:22px}
+.alarm-actions .button-primary{min-width:130px}
+
+/* ---------- Notifications & Reminders page ---------- */
+.st-card-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+.st-card-head h3{margin:0 0 4px}
+/* sound picker */
+.snd-list{display:grid;gap:8px;margin-bottom:14px}
+.snd-row{display:flex;align-items:center;gap:8px;padding:6px;border-radius:14px;border:1px solid var(--line);background:var(--surface-3);transition:.15s}
+.snd-row.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface-3))}
+.snd-pick{flex:1;display:flex;align-items:center;gap:12px;border:0;background:transparent;color:var(--bright);text-align:left;padding:10px 12px;font-size:15.5px;font-weight:600;min-width:0}
+.snd-pick i{height:20px;width:20px;border-radius:50%;border:2px solid var(--line-strong);flex:none;position:relative}
+.snd-row.on .snd-pick i{border-color:var(--accent)}
+.snd-row.on .snd-pick i::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+.snd-pick em{font-style:normal;font-size:12px;font-weight:700;color:var(--accent-ink);background:color-mix(in srgb,var(--accent) 18%,transparent);padding:2px 8px;border-radius:99px;margin-left:6px}
+.snd-pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.snd-play{display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 14px;border-radius:11px;border:1px solid var(--line-strong);background:var(--surface);color:var(--soft);font-weight:600;font-size:14px;flex:none}
+.snd-play:hover,.snd-play.playing{background:var(--accent);color:#fff;border-color:transparent}
+.snd-play.playing span::after{content:"…"}
+.snd-add{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:16px;border:2px dashed var(--line-strong);color:var(--soft);cursor:pointer;transition:.15s}
+.snd-add:hover,.snd-add.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.snd-add strong{display:block;color:var(--bright);font-size:15.5px}.snd-add small{font-size:13px;color:var(--dim)}
+/* alarms list */
+.al-list{display:grid;gap:10px}
+.al-row{display:flex;align-items:center;gap:16px;padding:14px 18px;border-radius:18px;background:var(--surface-3);border:1px solid var(--line);flex-wrap:wrap}
+.al-row.off{opacity:.55}
+.al-time{font:800 30px Manrope,'DM Sans',system-ui,sans-serif;letter-spacing:-1px;color:var(--bright);min-width:128px;font-variant-numeric:tabular-nums}
+.al-main{flex:1;min-width:180px;display:flex;flex-direction:column;gap:2px}
+.al-main strong{font-size:16.5px;color:var(--bright)}
+.al-main small{font-size:13.5px;color:var(--dim)}
+.al-next{color:var(--accent-ink)!important}
+.wd-row{display:flex;gap:8px;flex-wrap:wrap}
+.wd{position:relative}.wd input{position:absolute;opacity:0;inset:0;cursor:pointer}
+.wd span{display:grid;place-items:center;height:42px;min-width:50px;padding:0 8px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface-3);color:var(--soft);font-weight:700;font-size:14px}
+.wd input:checked+span{background:var(--accent);color:#fff;border-color:transparent}
+/* exam reminder plan + alert log */
+.lead-chips{flex-wrap:wrap}
+.plan-list,.log-list{display:grid;gap:8px}
+.plan-row,.log-row{display:flex;gap:16px;align-items:flex-start;padding:12px 16px;border-radius:14px;background:var(--surface-3)}
+.plan-when{flex:none;width:150px;font-size:13px;font-weight:700;color:var(--accent-ink);padding-top:2px}
+.plan-row strong,.log-row strong{display:block;color:var(--bright);font-size:15px}
+.plan-row small,.log-row small{font-size:13px;color:var(--dim)}
+.log-row{align-items:center}.log-row>div{flex:1;min-width:0}.log-row time{font-size:12.5px;color:var(--dim);white-space:nowrap}
+.log-dot{height:10px;width:10px;border-radius:50%;background:var(--accent);flex:none}
+.log-row.alarm .log-dot{background:var(--warn)}.log-row.exam .log-dot{background:var(--ok)}
+@media(max-width:700px){.plan-row{flex-direction:column;gap:4px}.plan-when{width:auto}}
+/* light/glass backgrounds: keep the new cards readable */
+.has-bg .exam-banner,.has-bg .tt-day,.has-bg .tt-drop,.has-bg .tt-how div,.has-bg .tt-busy{background:color-mix(in srgb,var(--surface) var(--glass),transparent)!important}
+.light-mode .alarm-card,.light-mode .tt-day{background:#fff}
+
+/* The cards on the Reminders page get a clear box (scoped so other pages are untouched) */
+.rm-page .st-card{background:linear-gradient(145deg,var(--surface-2),var(--surface));border:1px solid var(--line);border-radius:20px;padding:26px}
+.rm-page .st-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
+.rm-page .st-card.wide{grid-column:1/-1}
+.rm-page .st-card h3{font:800 19px Manrope,'DM Sans',system-ui,sans-serif;margin:0 0 6px;color:var(--bright);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rm-page .st-card>p{margin:0 0 18px;font-size:15px;color:var(--dim);line-height:1.55}
+.rm-page .st-sub{font:700 13px 'DM Sans';letter-spacing:1.2px;text-transform:uppercase;color:var(--dim);margin:22px 0 12px}
+.rm-page .st-sub small{text-transform:none;letter-spacing:0;font-weight:500}
+@media(max-width:1000px){.rm-page .st-grid{grid-template-columns:1fr}}
+.light-mode .rm-page .st-card{background:#fff}
+.has-bg .rm-page .st-card{background:color-mix(in srgb,var(--surface) var(--glass),transparent)!important}
+
+/* v8: search box + "show all" switch above the timetable list */
+.tt-toolbar{align-items:center}
+.tt-search{flex:1 1 240px;min-width:200px;max-width:380px}
+.tt-showall{display:inline-flex;align-items:center;gap:10px;font-size:14.5px;color:var(--soft);cursor:pointer}
+.tt-showall em{font-style:normal;color:var(--dim)}

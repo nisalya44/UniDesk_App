@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0d14" />
+  <meta name="description" content="UniDesk — your personal academic command center." />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  
+  
+  
+  <title>UniDesk — Academic Workspace</title>
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="base.css" />
+  <link rel="stylesheet" href="legacy.css" />
+<link rel="stylesheet" href="enhancements.css" />
+</head>
+<body>
+  <div id="bgLayer" aria-hidden="true"><div class="bg-img"></div><div class="bg-shade"></div></div>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-row" id="brandHome" role="link" tabindex="0" title="Go to dashboard" aria-label="UniDesk — go to dashboard">
+        <div class="brand-mark"><span>U</span><i></i></div>
+        <div class="brand-copy"><strong>UniDesk</strong><small>YOUR ACADEMIC SPACE</small></div>
+        <button class="icon-btn sidebar-collapse" id="sidebarCollapse" title="Collapse menu (Ctrl+B)" aria-label="Collapse menu"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg></button>
+        <button class="icon-btn sidebar-close" id="sidebarClose" aria-label="Close menu"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="nav-section-label">WORKSPACE</div>
+        <button class="nav-item active" data-page="overview" data-tip="Overview"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg></span><span>Overview</span><span class="nav-shortcut">01</span></button>
+        <div class="nav-section-label academic-label">ACADEMIC YEARS <button id="collapseYears" class="tiny-icon" title="Collapse all">⌄</button></div>
+        <div id="academicTree" class="academic-tree"></div>
+        <div class="nav-section-label">MANAGE</div>
+        <button class="nav-item" data-page="assignments" data-tip="Assignments"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9z"/><path d="M9 12h6M9 16h4"/></svg></span><span>Assignments</span><span id="assignmentNavCount" class="nav-count">0</span></button>
+        <button class="nav-item" data-page="notes" data-tip="My Notes"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></span><span>My Notes</span></button>
+        <button class="nav-item" data-page="files" data-tip="Resources &amp; Files"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span><span>Resources & Files</span></button>
+        <button class="nav-item" data-page="timetable" data-tip="Timetable"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M9 9v12M15 9v12"/></svg></span><span>Timetable</span></button>
+        <button class="nav-item" data-page="calendar" data-tip="Calendar"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg></span><span>Calendar</span></button>
+        <button class="nav-item" data-page="countdowns" data-tip="Countdowns"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg></span><span>Countdowns</span></button>
+        <button class="nav-item" data-page="exams" data-tip="Exams &amp; Results"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg></span><span>Exams & Results</span></button>
+        <button class="nav-item" data-page="planner" data-tip="Study Planner"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span>Study Planner</span></button>
+        <!-- v8: alarms, custom alert sound, exam reminders -->
+        <button class="nav-item" data-page="reminders" data-tip="Notifications &amp; Reminders"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 21h4"/></svg></span><span>Notifications &amp; Reminders</span></button>
+      </div>
+      <div class="sidebar-bottom">
+        <div class="storage-card"><div class="storage-top"><span class="storage-dot"></span><span>YOUR WORKSPACE</span><span class="local-tag" id="cloudStatus">LOCAL</span></div><strong>Private by default</strong><p><button class="text-link" data-cloud-login>Sign in to sync</button></p></div>
+        <button class="nav-item" data-page="settings" data-tip="Settings"><span class="nav-icon"><svg class="ico" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span><span>Settings</span></button>
+        <div class="profile-mini"><button class="profile-hit" id="profileMini" title="Open your profile" data-tip="My profile"><div class="avatar" id="sbAvatar">N</div><div class="profile-copy"><strong id="sbName">Nisalya</strong><small id="sbMeta">BICT · Faculty of Technology</small></div></button><button class="tiny-icon" id="profileSettings" title="Settings">•••</button></div>
+      </div>
+    </aside>
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left"><button class="icon-btn mobile-menu" id="mobileMenu" aria-label="Open menu"><svg class="ico" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="nav-arrows"><button class="icon-btn" id="navBack" title="Back (Alt + ←)" aria-label="Go back" disabled><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button><button class="icon-btn" id="navForward" title="Forward (Alt + →)" aria-label="Go forward" disabled><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div><div class="breadcrumbs"><span>Workspace</span><b>/</b><strong id="breadcrumbCurrent">Overview</strong></div><div class="clock" id="liveClock" title="Local date and time"><span class="clock-ico"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><div class="clock-txt"><strong id="clockTime">--:--:--</strong><small id="clockDate">Loading…</small></div></div></div>
+        <div class="topbar-actions">
+          <div class="search-wrap"><span class="search-icon"><svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></span><input id="globalSearch" type="search" placeholder="Search anything..." autocomplete="off"><kbd>Ctrl K</kbd><div class="search-results" id="searchResults"></div></div>
+          <button class="icon-btn theme-btn" id="themeToggle" title="Toggle theme" aria-label="Toggle theme"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+          <button class="icon-btn notification-btn" id="notificationsBtn" title="Notifications" aria-label="Notifications"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 21h4"/></svg><i></i></button>
+          <button class="button button-primary top-add" id="quickAdd"><svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> <span>Quick add</span></button>
+          <button class="top-avatar" id="profileBtn" title="Open your profile" aria-label="Open your profile">N</button>
+        </div>
+      </header>
+      <section class="page-content" id="pageContent"></section>
+      <footer class="app-footer"><span>UNIDESK <b>•</b> PERSONAL ACADEMIC WORKSPACE</span><span>Built for your learning journey <i>✦</i></span></footer>
+    </main>
+  </div>
+  <div class="modal-root" id="modalRoot" aria-live="polite"></div>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <input type="file" id="avatarInput" accept="image/*" hidden>
+  <input type="file" id="emblemInput" accept="image/*" hidden>
+  <input type="file" id="hiddenFileInput" multiple hidden>
+  <!-- v8: file pickers for the exam timetable PDF and the custom alarm sound -->
+  <input type="file" id="ttPdfInput" accept="application/pdf,.pdf" hidden>
+  <input type="file" id="alarmSoundInput" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" hidden>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
