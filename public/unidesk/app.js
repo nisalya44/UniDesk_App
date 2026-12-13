@@ -13,6 +13,7 @@ import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';       
 import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';
 import { NOTIF_SOUNDS, NOTIF_MAX_SECONDS, NOTIF_PLAY_CAP_MS, normalizeNotifSound, shouldPlayNotifSound, validateNotifFile } from './notif-sound-rules.js'; // notification sound (separate from alarms)
 import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDeduper } from './activity-rules.js'; // app activity notifications                // personal notes
+import { UNDO_BULK_LIMIT, UNDO_GESTURE_MS, snapshotOf, diffSnapshots, applyChanges, labelFor, createUndoManager, shortcutAction, isEditableTarget } from './undo-rules.js'; // Undo / Redo
 import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
@@ -50,7 +51,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   let examTab = 'Results';   // v8: open tab of the Exams page ('Results' | 'Timetable'); saved with the workspace view
   let page='overview', currentModuleId=null, moduleTab='Overview', assignmentFilter='All', noteQuery='', fileFilter='All', selectedMonth=new Date(), selectedCalendarDate=todayISO(), sidebarOpen=false;
   let openedYears=new Set(['1']), openedSemesters=new Set(['1-1','1-2']);
-  const save=()=>{try{if(!cloudUser)localStorage.setItem(STORAGE_KEY,JSON.stringify(state));window.parent.postMessage({type:'unidesk-save',data:state},location.origin);}catch(e){toast('Browser storage is full. Export your data or remove some large records.','error');}};
+  const save=()=>{try{undoCapture();}catch(e){console.warn('Undo tracking skipped',e);}try{if(!cloudUser)localStorage.setItem(STORAGE_KEY,JSON.stringify(state));window.parent.postMessage({type:'unidesk-save',data:state},location.origin);}catch(e){toast('Browser storage is full. Export your data or remove some large records.','error');}};
   const fmtDate=(date,options={day:'numeric',month:'short',year:'numeric'})=>date?new Date(`${date}T00:00:00`).toLocaleDateString('en-US',options):'—';
   const moduleById=id=>state.modules.find(m=>m.id===id);
   const moduleName=id=>moduleById(id)?.name||'Unassigned module';
@@ -1596,6 +1597,93 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       $('#histClearYes').onclick = () => { state.history = []; clearTimeout(histSaveTimer); save(); closeModal(); render(); toast('History cleared'); };
     }
   });
+
+  /* =====================================================================
+     UNDO / REDO   (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
+     After every save() the changed items (added / edited / deleted) are
+     compared with the last snapshot and kept as one small step - see
+     undo-rules.js for what is covered. Rules:
+     - only saves that follow a click / key / form submit count (timers and
+       background jobs never create steps)
+     - restoring a backup, or any huge change, clears the stacks
+     - steps live in memory only, so a restart starts fresh
+     - never fires inside inputs, text areas, editable text or open forms
+     - attachments / uploads of deleted items are kept until no step needs them
+     ===================================================================== */
+  var undoMgr = null, undoSnap = null, undoStateRef = null, undoApplying = false, undoGestureAt = 0, undoBlobIds = new Set(), undoHeld = new Set();
+  const UNDO_HELD_KEY = 'unidesk-undo-held';
+
+  function undoPersistHeld() {
+    try { if (undoHeld.size) localStorage.setItem(UNDO_HELD_KEY, JSON.stringify([...undoHeld])); else localStorage.removeItem(UNDO_HELD_KEY); } catch (e) { /* storage unavailable */ }
+  }
+  /** Called instead of really deleting a stored file that a saved item still points at. */
+  function undoHoldBlob(id) {
+    if (!undoMgr || !undoBlobIds.has(String(id))) return false;
+    undoHeld.add(String(id)); undoPersistHeld();
+    return true;
+  }
+  /** Really deletes held files once neither the data nor any step needs them. */
+  async function undoPurgeHeld() {
+    if (!undoMgr || !undoHeld.size) return;
+    const needed = new Set([...undoBlobIds, ...undoMgr.blobIds()]);
+    for (const id of [...undoHeld]) {
+      if (needed.has(id)) continue;
+      undoHeld.delete(id);
+      try { await (cloudUser ? cloudRequest('delete', id) : localDelete(id)); } catch (e) { console.warn(e); }
+    }
+    undoPersistHeld();
+  }
+
+  function undoCapture() {
+    if (!undoMgr || undoApplying) return;
+    if (undoStateRef !== state) {                         // a restore or cloud load replaced the data
+      undoStateRef = state; undoMgr.clear();
+      undoSnap = snapshotOf(state); undoBlobIds = undoSnap.blobs; undoPurgeHeld();
+      return;
+    }
+    const next = snapshotOf(state);
+    const changes = diffSnapshots(undoSnap, next);
+    undoSnap = next; undoBlobIds = next.blobs;
+    if (!changes.length) return;
+    if (Date.now() - undoGestureAt > UNDO_GESTURE_MS) return;          // not caused by the user
+    if (changes.length > UNDO_BULK_LIMIT) undoMgr.clear();             // import-sized change: not a normal step
+    else undoMgr.record({ label: labelFor(changes), changes, at: Date.now() });
+    undoPurgeHeld();
+  }
+
+  function undoStep(direction) {
+    if (!undoMgr) return false;
+    const entry = direction === 'undo' ? undoMgr.undo() : undoMgr.redo();
+    if (!entry) { toast(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo'); return false; }
+    undoApplying = true;
+    try {
+      applyChanges(state, entry.changes, direction);
+      undoSnap = snapshotOf(state); undoBlobIds = undoSnap.blobs;
+      for (const id of undoMgr.blobIds()) if (!undoBlobIds.has(id)) undoHeld.add(id);   // keep files of items that are gone for now
+      undoPersistHeld();
+      save(); render();
+    } finally { undoApplying = false; }
+    toast(`${direction === 'undo' ? 'Undid' : 'Redid'}: ${entry.label}`);
+    return true;
+  }
+
+  function undoKey(e) {
+    const action = shortcutAction(e);
+    if (!action || e.defaultPrevented || e.repeat || e.isComposing) return;
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;   // typing keeps its own undo
+    if ($('#modalRoot')?.firstElementChild) return;                                          // a form is open
+    e.preventDefault();
+    undoStep(action);
+  }
+
+  function undoInit() {
+    undoMgr = createUndoManager(); undoStateRef = state;
+    undoSnap = snapshotOf(state); undoBlobIds = undoSnap.blobs;
+    try { const held = JSON.parse(localStorage.getItem(UNDO_HELD_KEY) || '[]'); if (Array.isArray(held)) held.forEach((id) => undoHeld.add(String(id))); } catch (e) { /* ignore */ }
+    undoPurgeHeld();                                     // after a restart nothing can be undone, so leftovers can go
+    for (const type of ['pointerdown', 'click', 'keydown', 'change', 'submit']) document.addEventListener(type, () => { undoGestureAt = Date.now(); }, true);
+    document.addEventListener('keydown', undoKey);
+  }
   async function requestActivityDesktop() {
     if (!('Notification' in window)) { toast('Desktop notifications are not supported here.', 'error'); return false; }
     let p = Notification.permission; if (p === 'default') p = await Notification.requestPermission();
@@ -2308,7 +2396,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   const localPut=putBlob,localGet=getBlob,localDelete=deleteBlob;
   putBlob=async(id,file)=>cloudUser?cloudRequest('put',id,file):localPut(id,file);
   getBlob=async(id)=>cloudUser?cloudRequest('get',id):localGet(id);
-  deleteBlob=async(id)=>cloudUser?cloudRequest('delete',id):localDelete(id);
+  deleteBlob=async(id)=>undoHoldBlob(id)?undefined:cloudUser?cloudRequest('delete',id):localDelete(id);  // files a step may still need are kept for Undo
   window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==window.parent)return;const msg=e.data;if(msg?.type==='unidesk-request-ready'){window.parent.postMessage({type:'unidesk-ready',data:state},location.origin);return;}if(msg?.type==='unidesk-file-result'){const p=bridgePending.get(msg.requestId);if(p){bridgePending.delete(msg.requestId);msg.error?p.reject(new Error(msg.error)):p.resolve(msg.blob);}return;}if(msg?.type==='unidesk-cloud'){timer.running=false;timer.sessionId=null;cloudUser=msg.userId;if(msg.data){state={...initialState(),...msg.data};if(state.timerSettings){Object.assign(timer,state.timerSettings);timer.remaining=timer.focus*60;}applyAppearance();loadBgImage();applySidebar();render();if(msg.initialize)save();}else if(cloudUser){save();}const status=$('#cloudStatus');if(status)status.textContent=cloudUser?'CLOUD':'LOCAL';const btn=$('[data-cloud-login]');if(btn)btn.textContent=cloudUser?'Account & sync':'Sign in to sync';}if(msg?.type==='unidesk-cloud-status'){const status=$('#cloudStatus');if(status)status.textContent=msg.status;if(msg.error)toast(msg.error,'error');}if(msg?.type==='unidesk-navigate'){const path=msg.path.replace(/^\//,'');if(path.startsWith('module/'))navigateModule(path.slice(7));else setPage(path||'overview');}});
   window.parent.postMessage({type:'unidesk-ready',data:state},location.origin);
 
@@ -2318,5 +2406,6 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   restoreWorkspaceView();
   window.addEventListener('beforeunload',()=>{captureWorkspace();save();});
   const requested=new URLSearchParams(location.search).get('page');if(requested){if(requested.startsWith('module/')){page='module';currentModuleId=requested.slice(7);}else page=requested;}
+  undoInit();
   render();
 })();
