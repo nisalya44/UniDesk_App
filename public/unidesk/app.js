@@ -5,7 +5,9 @@ import { parseTimetableDocument } from './timetable-parser.js';                 
 import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, scheduleKey, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
 import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
 import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';          // per-reminder audio rules
-import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';                // personal notes
+import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';
+import { NOTIF_SOUNDS, NOTIF_MAX_SECONDS, NOTIF_PLAY_CAP_MS, normalizeNotifSound, shouldPlayNotifSound, validateNotifFile } from './notif-sound-rules.js'; // notification sound (separate from alarms)
+import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDeduper } from './activity-rules.js'; // app activity notifications                // personal notes
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -179,7 +181,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-edit-exam]').forEach(b=>b.onclick=()=>openForm('exam',b.dataset.editExam));
     $$('[data-edit-event]').forEach(b=>b.onclick=()=>openForm('event',b.dataset.editEvent));
     $$('[data-edit-session]').forEach(b=>b.onclick=()=>openForm('study',b.dataset.editSession));
-    $$('[data-toggle-session]').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.toggleSession);if(s){s.completed=!s.completed;save();render();toast(s.completed?'Study session completed':'Session marked as planned');}});
+    $$('[data-toggle-session]').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.toggleSession);if(s){s.completed=!s.completed;save();render();if(s.completed)notifyActivity('planner','Study session completed',actClip(s.title),{key:'sess-done:'+s.id});}});
     $$('[data-edit-file]').forEach(b=>b.onclick=()=>openFileMenu(b.dataset.editFile));
     $$('[data-download-file]').forEach(b=>b.onclick=()=>downloadFile(b.dataset.downloadFile));
     $$('[data-preview-file]').forEach(b=>b.onclick=()=>previewFile(b.dataset.previewFile));
@@ -197,14 +199,14 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if($('#prevMonth'))$('#prevMonth').onclick=()=>{selectedMonth=new Date(selectedMonth.getFullYear(),selectedMonth.getMonth()-1,1);render();};
     if($('#nextMonth'))$('#nextMonth').onclick=()=>{selectedMonth=new Date(selectedMonth.getFullYear(),selectedMonth.getMonth()+1,1);render();};
     $$('[data-calendar-date]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.calendarDate;render();});
-    if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();toast('Profile saved');};
+    if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();notifyActivity('profile','Profile saved',actClip(state.profile.name),{key:'profile-save'});};
     $$('[data-theme]').forEach(b=>b.onclick=()=>setTheme(b.dataset.theme));
     if($('#exportData'))$('#exportData').onclick=exportData;
     if($('#importData'))$('#importData').onclick=()=>$('#importInput').click();
     if($('#importInput'))$('#importInput').onchange=importData;
-    if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();toast('Grading scale saved');};
+    if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();notifyActivity('settings','Grading scale saved','',{key:'grade-scale'});};
   }
-  function setTheme(theme){state.settings.theme=theme;state.settings.appearance={...getAp(),mode:theme};applyAppearance();save();toast(`${theme==='light'?'Light':'Dark'} mode enabled`);}
+  function setTheme(theme){state.settings.theme=theme;state.settings.appearance={...getAp(),mode:theme};applyAppearance();save();notifyActivity('settings',`${theme==='light'?'Light':'Dark'} mode enabled`,'',{key:'theme'});}
 
   const formSpecs={
     module:{title:'Module details',collection:'modules',fields:[['name','Module name','text',true],['code','Module code','text',false],['year','Academic year','select',true,years.map((x,i)=>[i+1,x])],['semester','Semester','select',true,[[1,'Semester 1'],[2,'Semester 2']]],['description','Description','textarea',false],['color','Accent color','color',false],['icon','Module icon / symbol','text',false],['archived','Archive this module','checkbox',false]]},
@@ -218,10 +220,10 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     resourceLink:{title:'External resource link',collection:'files',fields:[['name','Resource title','text',true],['moduleId','Related module','module',false],['category','Category','select',true,[['Resources','Resources'],['Lecture Materials','Lecture Materials'],['Tutorials','Tutorials'],['Practicals','Practicals'],['Past Papers','Past Papers']]],['url','URL','url',true],['description','Description','textarea',false]]}
   };
   function openForm(type,id=null,defaults={}){if(type==='file'&&!id){chooseFiles(fileFilter==='All'?'Resources':fileFilter,defaults.moduleId||currentModuleId);return;}const spec=formSpecs[type];if(!spec)return;if(type==='countdown'){const field=spec.fields.find(f=>f[0]==='targetId');if(field)field[4]=[['','Countdown details'],...state.assignments.map(a=>[`assignment:${a.id}`,`Assignment: ${a.title}`]),...state.exams.map(e=>[`exam:${e.id}`,`Exam: ${e.name}`]),...state.events.map(e=>[`event:${e.id}`,`Event: ${e.title}`]),...taskList().map(t=>[`studyTask:${t.id}`,`Task: ${t.title}`]),...state.sessions.map(t=>[`study:${t.id}`,`Session: ${t.title}`])];}const existing=id?state[spec.collection].find(x=>x.id===id):null;const data={...(existing||{}),...defaults};const attDraft=type==='assignment'?{kept:[...(data.attachments||[])],added:[]}:null;if(type==='countdown'&&!data.date){const dd=new Date();dd.setDate(dd.getDate()+1);data.date=isoOf(dd);}const fields=spec.fields.map(([name,label,kind,required,opts])=>{let input='';const val=data[name]??(name==='priority'?'Medium':name==='status'?(type==='assignment'?'Not Started':type==='exam'?'Scheduled':''):name==='color'?'#7d98ff':name==='icon'?'◈':'');if(kind==='select'){input=`<select name="${name}" ${required?'required':''}>${(opts||[]).map(([v,l])=>`<option value="${esc(v)}" ${String(val)===String(v)?'selected':''}>${esc(l)}</option>`).join('')}</select>`;}else if(kind==='module'){input=`<select name="moduleId" ${required?'required':''}><option value="">${type==='countdown'?'Common — university-wide (no module)':'Select a module'}</option>${activeModules().map(m=>`<option value="${m.id}" ${val===m.id?'selected':''}>${esc(m.name)} · ${esc(m.code||'No code')}</option>`).join('')}</select>`;}else if(kind==='swatches'){const cur=String(val||'#7d98ff');input=`<div class="fswatches">${['#7d98ff','#a78cff','#f3b66b','#6fdc9f','#4fd0c0','#5ccfff','#c3e06a','#ff9a5a','#f08aa0'].map(c=>`<label class="fsw" style="--c:${c}"><input type="radio" name="${name}" value="${c}" ${cur.toLowerCase()===c?'checked':''}><i></i></label>`).join('')}</div>`;}else if(kind==='textarea'){input=`<textarea name="${name}" ${required?'required':''} placeholder="Write here...">${esc(val)}</textarea>`;}else if(kind==='checkbox'){input=`<label style="display:flex;align-items:center;gap:8px;color:var(--bright)"><input type="checkbox" name="${name}" ${val?'checked':''} style="width:auto;min-height:auto"> ${label}</label>`;}else{input=`<input type="${kind}" name="${name}" value="${esc(val)}" ${name==='title'&&type==='countdown'?'placeholder="Model exam, practical, results day…"':''} ${required?'required':''} ${kind==='number'?'step="any"':''}>`;}
-      return `<div class="form-field ${['textarea','swatches'].includes(kind)?'full':''}">${kind==='checkbox'?'':`<label>${label}${required?' *':''}</label>`}${input}</div>`;}).join('');const html=`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${id?'Edit':'Create'} ${spec.title.toLowerCase()}</h2><button class="icon-btn" data-close-modal>×</button></div><form id="entityForm"><div class="modal-body"><div class="form-grid">${fields}${attDraft?attachmentFieldHtml():''}</div></div><div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button>${id?`<button type="button" class="button button-danger" id="deleteEntity">Delete</button>`:''}<button class="button button-primary" type="submit">${id?'Save changes':'Create'}</button></div></form></div>`;showModal(html);$('[data-close-modal]').onclick=closeModal;$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);if(attDraft)bindAttachmentField(attDraft);$('#entityForm').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const item={...data};for(const [key,value] of fd.entries()){item[key]=value;}for(const [name,,kind] of spec.fields){if(kind==='checkbox')item[name]=!!$(`[name="${name}"]`,e.currentTarget)?.checked;}if(type==='module'){item.year=Number(item.year);item.semester=Number(item.semester);item.archived=!!item.archived;}if(type==='assignment'&&item.dueDate&&item.issueDate&&item.dueDate<item.issueDate){toast('Due date cannot be earlier than issue date.','error');return;}if(type==='study'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(type==='study'&&item.startTime&&!item.endTime&&Number(item.duration)>0){const total=Number(item.startTime.slice(0,2))*60+Number(item.startTime.slice(3))+Number(item.duration)*60;if(total<1440)item.endTime=`${String(Math.floor(total/60)).padStart(2,'0')}:${String(Math.floor(total%60)).padStart(2,'0')}`;}if(type==='study'&&item.lessonId){const lesson=lessonList().find(l=>l.id===item.lessonId);if(lesson)lesson.revisionDate=item.date;}if(type==='event'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(attDraft){try{item.attachments=await commitAttachments(attDraft,data.attachments||[]);}catch(err){console.error(err);toast('Could not store an attachment. Browser storage may be unavailable.','error');return;}}if(id){Object.assign(existing,item,{updatedAt:new Date().toISOString()});if(type==='exam')reflectExamIntoTimetable(existing); /* v8 */}else{item.id=uid();item.createdAt=new Date().toISOString();if(type==='assignment'||type==='lesson')item.status=item.status||'Not Started';if(type==='study'){item.type='Study';if(item.startTime&&item.endTime){const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3));item.duration=(mins(item.endTime)-mins(item.startTime))/60;}}state[spec.collection].push(item);}save();closeModal();if(type==='module'&&id&&item.archived&&currentModuleId===id){page=`semester-${item.year}-${item.semester}`;currentModuleId=null;}render();toast(id?'Changes saved':`${spec.title} created`);};if(id)$('#deleteEntity').onclick=()=>{closeModal();confirmDelete(`${type}:${id}`);};}
+      return `<div class="form-field ${['textarea','swatches'].includes(kind)?'full':''}">${kind==='checkbox'?'':`<label>${label}${required?' *':''}</label>`}${input}</div>`;}).join('');const html=`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${id?'Edit':'Create'} ${spec.title.toLowerCase()}</h2><button class="icon-btn" data-close-modal>×</button></div><form id="entityForm"><div class="modal-body"><div class="form-grid">${fields}${attDraft?attachmentFieldHtml():''}</div></div><div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button>${id?`<button type="button" class="button button-danger" id="deleteEntity">Delete</button>`:''}<button class="button button-primary" type="submit">${id?'Save changes':'Create'}</button></div></form></div>`;showModal(html);$('[data-close-modal]').onclick=closeModal;$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);if(attDraft)bindAttachmentField(attDraft);$('#entityForm').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const item={...data};for(const [key,value] of fd.entries()){item[key]=value;}for(const [name,,kind] of spec.fields){if(kind==='checkbox')item[name]=!!$(`[name="${name}"]`,e.currentTarget)?.checked;}if(type==='module'){item.year=Number(item.year);item.semester=Number(item.semester);item.archived=!!item.archived;}if(type==='assignment'&&item.dueDate&&item.issueDate&&item.dueDate<item.issueDate){toast('Due date cannot be earlier than issue date.','error');return;}if(type==='study'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(type==='study'&&item.startTime&&!item.endTime&&Number(item.duration)>0){const total=Number(item.startTime.slice(0,2))*60+Number(item.startTime.slice(3))+Number(item.duration)*60;if(total<1440)item.endTime=`${String(Math.floor(total/60)).padStart(2,'0')}:${String(Math.floor(total%60)).padStart(2,'0')}`;}if(type==='study'&&item.lessonId){const lesson=lessonList().find(l=>l.id===item.lessonId);if(lesson)lesson.revisionDate=item.date;}if(type==='event'&&item.startTime&&item.endTime&&item.endTime<=item.startTime){toast('End time must be later than start time.','error');return;}if(attDraft){try{item.attachments=await commitAttachments(attDraft,data.attachments||[]);}catch(err){console.error(err);toast('Could not store an attachment. Browser storage may be unavailable.','error');return;}}if(id){Object.assign(existing,item,{updatedAt:new Date().toISOString()});if(type==='exam')reflectExamIntoTimetable(existing); /* v8 */}else{item.id=uid();item.createdAt=new Date().toISOString();if(type==='assignment'||type==='lesson')item.status=item.status||'Not Started';if(type==='study'){item.type='Study';if(item.startTime&&item.endTime){const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3));item.duration=(mins(item.endTime)-mins(item.startTime))/60;}}state[spec.collection].push(item);}save();closeModal();if(type==='module'&&id&&item.archived&&currentModuleId===id){page=`semester-${item.year}-${item.semester}`;currentModuleId=null;}render();notifyActivity(ACT_SECTION[type]||'general',`${ACT_LABEL[type]||'Item'} ${id?'updated':'created'}`,actClip(item.title||item.name||''),{key:`${type}:${item.id||id}:${id?'edit':'new'}`});};if(id)$('#deleteEntity').onclick=()=>{closeModal();confirmDelete(`${type}:${id}`);};}
   function showModal(html){$('#modalRoot').innerHTML=html;document.body.style.overflow='hidden';const first=$('input:not([type=checkbox]),textarea,select',$('#modalRoot'));if(first)setTimeout(()=>first.focus(),50);}
   function closeModal(){$('#modalRoot').innerHTML='';document.body.style.overflow='';}
-  function confirmDelete(key){const [type,id]=key.split(':');const map={lesson:'lessons',studyTask:'studyTasks',module:'modules',assignment:'assignments',note:'notes',exam:'exams',event:'events',session:'sessions',countdown:'countdowns'};if(type==='file'){const f=state.files.find(x=>x.id===id);if(!f)return;showModal(`<div class="modal"><div class="modal-head"><h2>Remove resource?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">Remove <strong>${esc(f.name)}</strong> from your library?</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Remove</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=async()=>{state.files=state.files.filter(x=>x.id!==id);await deleteBlob(id);save();closeModal();render();toast('Resource removed');};return;}const collection=map[type];if(!collection)return;const item=state[collection].find(x=>x.id===id);if(!item)return;showModal(`<div class="modal"><div class="modal-head"><h2>Delete this item?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">This will permanently remove <strong>${esc(item.name||item.title)}</strong> from this browser's workspace.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Delete</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=()=>{if(type==='assignment')(item.attachments||[]).forEach(f=>deleteBlob(f.id));if(type==='module')state.assignments.filter(x=>x.moduleId===id).forEach(a=>(a.attachments||[]).forEach(f=>deleteBlob(f.id)));state[collection]=state[collection].filter(x=>x.id!==id);if(type==='module'){state.assignments=state.assignments.filter(x=>x.moduleId!==id);state.notes=state.notes.filter(x=>x.moduleId!==id);state.files=state.files.filter(x=>x.moduleId!==id);state.events=state.events.filter(x=>x.moduleId!==id);state.exams=state.exams.filter(x=>x.moduleId!==id);state.sessions=state.sessions.filter(x=>x.moduleId!==id);state.lessons=lessonList().filter(x=>x.moduleId!==id);state.studyTasks=taskList().filter(x=>x.moduleId!==id);}save();closeModal();render();toast('Item deleted');};}
+  function confirmDelete(key){const [type,id]=key.split(':');const map={lesson:'lessons',studyTask:'studyTasks',module:'modules',assignment:'assignments',note:'notes',exam:'exams',event:'events',session:'sessions',countdown:'countdowns'};if(type==='file'){const f=state.files.find(x=>x.id===id);if(!f)return;showModal(`<div class="modal"><div class="modal-head"><h2>Remove resource?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">Remove <strong>${esc(f.name)}</strong> from your library?</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Remove</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=async()=>{state.files=state.files.filter(x=>x.id!==id);await deleteBlob(id);save();closeModal();render();notifyActivity('files','Resource removed',actClip(f.name),{key:'file-del:'+id});};return;}const collection=map[type];if(!collection)return;const item=state[collection].find(x=>x.id===id);if(!item)return;showModal(`<div class="modal"><div class="modal-head"><h2>Delete this item?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright);font-size:14.6px">This will permanently remove <strong>${esc(item.name||item.title)}</strong> from this browser's workspace.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmRemove">Delete</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#confirmRemove').onclick=()=>{if(type==='assignment')(item.attachments||[]).forEach(f=>deleteBlob(f.id));if(type==='module')state.assignments.filter(x=>x.moduleId===id).forEach(a=>(a.attachments||[]).forEach(f=>deleteBlob(f.id)));state[collection]=state[collection].filter(x=>x.id!==id);if(type==='module'){state.assignments=state.assignments.filter(x=>x.moduleId!==id);state.notes=state.notes.filter(x=>x.moduleId!==id);state.files=state.files.filter(x=>x.moduleId!==id);state.events=state.events.filter(x=>x.moduleId!==id);state.exams=state.exams.filter(x=>x.moduleId!==id);state.sessions=state.sessions.filter(x=>x.moduleId!==id);state.lessons=lessonList().filter(x=>x.moduleId!==id);state.studyTasks=taskList().filter(x=>x.moduleId!==id);}save();closeModal();render();notifyActivity(ACT_SECTION[type]||'general',`${ACT_LABEL[type]||'Item'} deleted`,actClip(item.name||item.title),{key:`${type}:${id}:del`});};}
 
   // Uploaded file bodies are stored in IndexedDB; metadata remains in the workspace backup.
   const DB_NAME='unidesk-file-store', DB_VERSION=1;
@@ -231,7 +233,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   async function deleteBlob(id){try{const db=await openDB();await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite');tx.objectStore('blobs').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();}catch(e){console.warn(e);}}
   let uploadContext={category:'Resources',moduleId:null,paperType:null};let pastPaperTab='Question Papers';
   function chooseFiles(category='Resources',moduleId=null,paperType=null){uploadContext={category,moduleId,paperType};$('#hiddenFileInput').accept='';$('#hiddenFileInput').click();}
-  $('#hiddenFileInput').addEventListener('change',async e=>{const files=[...e.target.files];if(!files.length)return;let added=0;for(const file of files){const id=uid();try{await putBlob(id,file);state.files.push({id,name:file.name,size:file.size,type:file.type,category:uploadContext.category,moduleId:uploadContext.moduleId,...(uploadContext.category==='Past Papers'?{paperType:uploadContext.paperType||'Question Papers'}:{}),createdAt:new Date().toISOString(),isUpload:true});added++;}catch(err){console.error(err);toast(`Could not store ${file.name}. Browser storage may be unavailable.`,'error');}}save();e.target.value='';render();if(added)toast(`${added} file${added===1?'':'s'} added to your library`);});
+  $('#hiddenFileInput').addEventListener('change',async e=>{const files=[...e.target.files];if(!files.length)return;let added=0;for(const file of files){const id=uid();try{await putBlob(id,file);state.files.push({id,name:file.name,size:file.size,type:file.type,category:uploadContext.category,moduleId:uploadContext.moduleId,...(uploadContext.category==='Past Papers'?{paperType:uploadContext.paperType||'Question Papers'}:{}),createdAt:new Date().toISOString(),isUpload:true});added++;}catch(err){console.error(err);toast(`Could not store ${file.name}. Browser storage may be unavailable.`,'error');}}save();e.target.value='';render();if(added)notifyActivity('files',added===1?'File added':`${added} files added`,added===1?actClip(files[0].name):uploadContext.category,{key:'upload:'+files.map(f=>f.name).join('|')});});
   async function previewFile(id,metaOverride){const meta=metaOverride||state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const type=blob.type||meta.type||'';if(type.includes('pdf')||type.startsWith('image/')){const url=URL.createObjectURL(blob);showModal(`<div class="modal wide"><div class="modal-head"><h2>${esc(meta.name)}</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body" style="max-height:70vh;overflow:auto;text-align:center">${type.includes('pdf')?`<iframe src="${url}" title="${esc(meta.name)}" style="width:100%;height:65vh;border:0;border-radius:8px;background:#fff"></iframe>`:`<img src="${url}" alt="${esc(meta.name)}" style="max-width:100%;max-height:65vh;border-radius:8px">`}</div><div class="modal-foot"><button class="button button-secondary" id="previewDownload">↓ Download</button><button class="button button-quiet" data-close-modal>Close</button></div></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=()=>{closeModal();URL.revokeObjectURL(url);});$('#previewDownload').onclick=()=>downloadFile(id,meta);}else{toast('Preview is not available for this format. Download the file to open it.');downloadFile(id,meta);}}catch(e){toast('Could not preview this file.','error');}}
   async function downloadFile(id,metaOverride){const meta=metaOverride||state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=meta.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){toast('Could not download this file.','error');}}
 
@@ -305,9 +307,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       // v8: the exam timetable PDF and a custom alarm sound must be inside the backup too
       if(snapshot.examTimetable?.fileId)required.push(snapshot.examTimetable.fileId);
       (snapshot.assignments||[]).forEach(a=>(a.attachments||[]).forEach(f=>required.push(f.id)));
-      if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');
+      if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
       for(const id of required){if(ids.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create a complete backup: missing file ${(snapshot.files.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});ids.add(id);}
-      const blob=await createBackup(snapshot,records),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unidesk-complete-${todayISO()}.unidesk`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('Complete backup exported, including all uploaded files and images');
+      const blob=await createBackup(snapshot,records),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unidesk-complete-${todayISO()}.unidesk`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);notifyActivity('backups','Backup exported','Includes all uploaded files and images',{key:'backup-export'});
     }catch(error){toast(error.message||'Could not create complete backup','error');}finally{if(button){button.disabled=false;button.textContent='↓ Export data backup';}}
   }
   async function importData(e){
@@ -326,7 +328,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
             if(!cloudUser)await replaceLocalBackup(merged,records);
             else{const originals=[];try{for(const record of records){originals.push({id:record.id,blob:await getBlob(record.id)});await putBlob(record.id,record.blob);}}catch(error){for(const original of originals){try{if(original.blob)await putBlob(original.id,original.blob);else await deleteBlob(original.id);}catch{}}throw error;}}
           }
-          state=merged;restoreWorkspaceView();save();closeModal();applyAppearance();applySidebar();await loadBgImage();render();toast(records===null?'Older data backup imported; original attachments must be supplied separately':'Complete backup restored, including files and images');
+          state=merged;restoreWorkspaceView();save();closeModal();applyAppearance();applySidebar();await loadBgImage();render();if(records===null)toast('Older data backup imported; original attachments must be supplied separately');else notifyActivity('backups','Backup restored','Files and images included',{key:'backup-restore'});
         }catch(error){toast(error.message||'Could not restore backup','error');button.disabled=false;button.textContent='Replace data';}
       };
     }catch(error){toast(error.message||'Could not import backup','error');}
@@ -537,7 +539,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       if(t.dataset.pToggle){const [k,id]=t.dataset.pToggle.split(':');
         if(k==='assignment'){const a=state.assignments.find(x=>x.id===id);if(a)a.status=['Completed','Submitted'].includes(a.status)?'Not Started':'Completed';else{const t=taskList().find(t=>t.id===id);if(t)t.completed=!t.completed;}}
         else{const s=state.sessions.find(x=>x.id===id);if(s)s.completed=!s.completed;}
-        save();return render();}
+        save();render();{const isA=k==='assignment'&&state.assignments.some(x=>x.id===id),it=k==='assignment'?(state.assignments.find(x=>x.id===id)||taskList().find(x=>x.id===id)):state.sessions.find(x=>x.id===id);if(it&&(it.completed||['Completed','Submitted'].includes(it.status)))notifyActivity(isA?'assignments':'planner',`${isA?'Assignment':k==='assignment'?'Study task':'Study session'} completed`,actClip(it.title),{key:'done:'+id});}return;}
       if(t.hasAttribute('data-p-add'))return openForm('assignment',null,{dueDate:pSel});
     });
   }
@@ -619,12 +621,12 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-bg-preset]',R).forEach(b=>b.onclick=()=>pickPreset(b.dataset.bgPreset));
     $$('[data-ap-range]',R).forEach(r=>{r.oninput=()=>{setAp({[r.dataset.apRange]:Number(r.value)},{persist:false});r.parentElement.querySelector('.range-val').textContent=r.value+(['blur','gblur'].includes(r.dataset.apRange)?'px':'%');};r.onchange=save;});
     $$('[data-scale]',R).forEach(b=>b.onclick=()=>setAp({scale:Number(b.dataset.scale)},{rerender:true}));
-    const rA=$('#resetAppearance',R);if(rA)rA.onclick=()=>{deleteBlob('app-bg');state.settings.appearance={...APDEF};state.settings.theme='dark';save();loadBgImage().then(render);toast('Appearance reset');};
-    const rP=$('#resetPrefs',R);if(rP)rP.onclick=()=>{state.settings.prefs={...PFDEF};save();applyAppearance();render();toast('Preferences reset');};
+    const rA=$('#resetAppearance',R);if(rA)rA.onclick=()=>{deleteBlob('app-bg');state.settings.appearance={...APDEF};state.settings.theme='dark';save();loadBgImage().then(render);notifyActivity('settings','Appearance reset','',{key:'appearance-reset'});};
+    const rP=$('#resetPrefs',R);if(rP)rP.onclick=()=>{state.settings.prefs={...PFDEF};save();applyAppearance();render();notifyActivity('settings','Preferences reset','',{key:'prefs-reset'});};
     $$('[data-pref]',R).forEach(c=>c.onchange=()=>{const k=c.dataset.pref;if(k==='desktop'){if(c.checked)enableDesktop().then(ok=>{if(!ok)c.checked=false;});else{state.settings.reminders={...getRem(),desktop:false};save();}return;}if(k==='autoMatch'){setAp({autoMatch:c.checked},{rerender:true});return;}if(k==='glassOn'){setAp({glassOn:c.checked});return;}state.settings.prefs={...getPf(),[k]:c.checked};save();applyAppearance();tickClock();});
     $$('[data-rem-lead]',R).forEach(b=>b.onclick=()=>{const R0=getRem(),k=b.dataset.remLead,has=R0.leads.includes(k);state.settings.reminders={...R0,leads:has?R0.leads.filter(x=>x!==k):[...R0.leads,k]};b.classList.toggle('on',!has);save();});
     const rt=$('#remTest',R);if(rt)rt.onclick=()=>notify({key:'test',src:'countdown',title:'Test reminder',moduleId:''},3600000);
-    const sp=$('#startPage',R);if(sp)sp.onchange=()=>{state.settings.startPage=sp.value;save();toast('Start page saved');};
+    const sp=$('#startPage',R);if(sp)sp.onchange=()=>{state.settings.startPage=sp.value;save();notifyActivity('settings','Start page saved','',{key:'start-page'});};
   }
   $('#profileBtn').onclick=()=>setPage('profile');$('#profileMini').onclick=()=>setPage('profile');
 
@@ -708,13 +710,13 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     let u=cv.toDataURL(type,.9);if(type==='image/webp'&&!u.startsWith('data:image/webp'))u=cv.toDataURL('image/png');return u;
   }
   const avatarInner=()=>state.profile.avatar?`<img src="${esc(state.profile.avatar)}" alt="">`:esc(initials(state.profile.name));
-  $('#avatarInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.profile.avatar=await squareDataUrl(f,320,'image/jpeg');save();render();toast('Profile photo updated');}catch(err){toast('Could not use that image.','error');}};
-  $('#emblemInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.settings.emblem=await squareDataUrl(f,360,'image/webp');save();render();toast('Dashboard emblem updated');}catch(err){toast('Could not use that image.','error');}};
+  $('#avatarInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.profile.avatar=await squareDataUrl(f,320,'image/jpeg');save();render();notifyActivity('profile','Profile photo updated','',{key:'avatar'});}catch(err){toast('Could not use that image.','error');}};
+  $('#emblemInput').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){toast('Please choose an image file.','error');return;}try{state.settings.emblem=await squareDataUrl(f,360,'image/webp');save();render();notifyActivity('profile','Dashboard emblem updated','',{key:'emblem'});}catch(err){toast('Could not use that image.','error');}};
   document.addEventListener('click',e=>{
     if(e.target.closest('[data-avatar-upload]'))return $('#avatarInput').click();
     if(e.target.closest('[data-emblem-upload]'))return $('#emblemInput').click();
-    if(e.target.closest('[data-avatar-remove]')){delete state.profile.avatar;save();render();return toast('Profile photo removed');}
-    if(e.target.closest('[data-emblem-remove]')){delete state.settings.emblem;save();render();return toast('Dashboard emblem removed');}
+    if(e.target.closest('[data-avatar-remove]')){delete state.profile.avatar;save();render();return notifyActivity('profile','Profile photo removed','',{key:'avatar-rm'});}
+    if(e.target.closest('[data-emblem-remove]')){delete state.settings.emblem;save();render();return notifyActivity('profile','Dashboard emblem removed','',{key:'emblem-rm'});}
   });
 
   // ---- collapsible sidebar with hover labels
@@ -885,6 +887,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
 
   const TT_BLOB_ID = 'timetable-pdf';     // IndexedDB id of the uploaded timetable PDF
   const ALARM_BLOB_ID = 'alarm-sound';    // IndexedDB id of the custom alarm sound
+  const NOTIF_BLOB_ID = 'notif-sound';    // IndexedDB id of the custom NOTIFICATION sound (never used by alarms)
   let ttBusy = '';                        // message shown while a PDF is being analysed
   let ttError = '';                       // last import error (shown on the Timetable tab)
   let ttShowAll = false;                  // false = only subjects that match the student's modules; true = every subject in the PDF
@@ -907,7 +910,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <form id="noteForm"><div class="modal-body"><div class="form-field full"><label for="noteText">${esc(label)}</label><textarea id="noteText" class="note-input" rows="8" maxlength="${MAX_NOTE}" placeholder="Write anything you want to remember…">${esc(text)}</textarea></div></div>
       <div class="modal-foot">${text ? '<button type="button" class="button button-danger" id="noteClear" style="margin-right:auto">Clear note</button>' : ''}<button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save</button></div></form></div>`);
     $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
-    const finish = (value, message) => { setNote(state, ref, value); save(); closeModal(); render(); toast(message); };
+    const finish = (value, message) => { setNote(state, ref, value); save(); closeModal(); render(); notifyActivity('notes', message, actClip(label), { key: 'rnote:' + ref }); };
     if (text) $('#noteClear').onclick = () => finish('', 'Note cleared');
     $('#noteForm').onsubmit = (e) => { e.preventDefault(); finish($('#noteText').value, 'Note saved'); };
   }
@@ -1139,6 +1142,127 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
 
   /* =====================================================================
+     NOTIFICATION SOUND  (separate from the alarm sound and alarm tracks)
+     Used by exam reminders, the test notification and - if switched on -
+     app activity pop-ups. Alarms keep using startSound()/startAlarmSound().
+       state.settings.notifSound  { enabled, sound, volume, activity, customName, customSize }
+       IndexedDB 'notif-sound'    the student's own file (included in backups)
+     Windows notifications are always created silent, so this is the only sound.
+     ===================================================================== */
+  const getNotifSound = () => normalizeNotifSound(state.settings.notifSound);
+  let lastNotifSoundAt = 0;
+  let nPreviewHandle = null, nPreviewWhich = '';
+
+  /** Short built-in notification sounds. Each schedules ONE play and returns its length in seconds. */
+  const NOTIF_PATTERNS = {
+    ping:  (c, o, t) => { tone(c, o, { freq: 1568, start: t, dur: 0.5, gain: 0.26 }); tone(c, o, { freq: 2093, start: t + 0.09, dur: 0.45, gain: 0.2 }); return 0.7; },
+    pop:   (c, o, t) => { const osc = c.createOscillator(), g = c.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(700, t); osc.frequency.exponentialRampToValueAtTime(160, t + 0.09); g.gain.setValueAtTime(0.4, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); osc.connect(g); g.connect(o); osc.start(t); osc.stop(t + 0.2); return 0.25; },
+    glass: (c, o, t) => { tone(c, o, { freq: 2637, start: t, dur: 0.45, gain: 0.22 }); tone(c, o, { freq: 3951, start: t, dur: 0.3, gain: 0.08 }); return 0.55; },
+    drop:  (c, o, t) => { [[1200, 500, 0], [900, 420, 0.22]].forEach(([f0, f1, d]) => { const osc = c.createOscillator(), g = c.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(f0, t + d); osc.frequency.exponentialRampToValueAtTime(f1, t + d + 0.16); g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(d ? 0.14 : 0.28, t + d + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.2); osc.connect(g); g.connect(o); osc.start(t + d); osc.stop(t + d + 0.25); }); return 0.5; },
+    knock: (c, o, t) => { [0, 0.17].forEach((d) => tone(c, o, { freq: 196, start: t + d, dur: 0.13, type: 'triangle', gain: 0.4 })); return 0.4; },
+  };
+
+  /** Play one notification sound. Returns a handle with .stop() (never loops). */
+  async function startNotifSound({ sound, volume, onEnd } = {}) {
+    const cfg = getNotifSound(), which = sound || cfg.sound, vol = volume ?? cfg.volume;
+    const handle = { stopped: false, stop() {} };
+    if (which === 'custom') {
+      let blob = null;
+      try { blob = await getBlob(NOTIF_BLOB_ID); } catch (e) { /* use Ping below */ }
+      if (blob) {
+        const url = URL.createObjectURL(blob), audio = new Audio(url);
+        audio.volume = vol;
+        let cap = 0;
+        handle.stop = () => { if (handle.stopped) return; handle.stopped = true; clearTimeout(cap); audio.pause(); URL.revokeObjectURL(url); onEnd?.(); };
+        audio.addEventListener('ended', () => handle.stop());
+        cap = setTimeout(() => handle.stop(), NOTIF_PLAY_CAP_MS);
+        audio.play().catch(() => { handle.stop(); });
+        return handle;
+      }
+    }
+    const ctx = getAudioCtx();
+    if (!ctx) return handle;
+    const out = ctx.createGain(); out.gain.value = vol; out.connect(ctx.destination);
+    const seconds = (NOTIF_PATTERNS[which] || NOTIF_PATTERNS.ping)(ctx, out, ctx.currentTime + 0.02);
+    const timer = setTimeout(() => handle.stop(), (seconds + 0.1) * 1000);
+    handle.stop = () => { if (handle.stopped) return; handle.stopped = true; clearTimeout(timer); try { out.disconnect(); } catch (e) { /* gone */ } onEnd?.(); };
+    return handle;
+  }
+
+  /** The one entry point other code uses. Respects the sound switch, the activity switch and a short cool-down. */
+  function playNotifSound(source = 'exam') {
+    if (!shouldPlayNotifSound(state.settings.notifSound, source, lastNotifSoundAt)) return null;
+    lastNotifSoundAt = Date.now();
+    return startNotifSound();
+  }
+
+  function updateNotifSound(patch) { state.settings.notifSound = { ...getNotifSound(), ...patch }; save(); render(); }
+
+  /** Preview button: click once to hear a sound, click again to stop it. */
+  async function togglePreviewN(which) {
+    const wasThis = nPreviewWhich === which && nPreviewHandle && !nPreviewHandle.stopped;
+    if (nPreviewHandle) nPreviewHandle.stop();
+    if (previewHandle) previewHandle.stop();              // the alarm preview, so two never overlap
+    nPreviewHandle = null; nPreviewWhich = '';
+    $$('[data-nsnd-play],[data-snd-play]').forEach((b) => b.classList.remove('playing'));
+    if (wasThis) return;
+    const clear = () => { if (nPreviewWhich === which) { nPreviewWhich = ''; $$('[data-nsnd-play]').forEach((b) => b.classList.remove('playing')); } };
+    nPreviewWhich = which;
+    $$(`[data-nsnd-play="${which}"]`).forEach((b) => b.classList.add('playing'));
+    nPreviewHandle = await startNotifSound({ sound: which, onEnd: clear });
+  }
+
+  /** Save a notification sound the student chose from their device. */
+  async function importNotifSound(file) {
+    const bad = validateNotifFile(file);
+    if (bad) { toast(bad, 'error'); return; }
+    const url = URL.createObjectURL(file);
+    const seconds = await new Promise((resolve) => {
+      const a = new Audio(), t = setTimeout(() => resolve(null), 6000);
+      a.addEventListener('loadedmetadata', () => { clearTimeout(t); resolve(a.duration); });
+      a.addEventListener('error', () => { clearTimeout(t); resolve(null); });
+      a.src = url;
+    });
+    URL.revokeObjectURL(url);
+    if (seconds === null || !Number.isFinite(seconds)) { toast('This audio file cannot be played. Try an MP3 or WAV file.', 'error'); return; }
+    if (seconds > NOTIF_MAX_SECONDS) { toast(`Please choose a sound shorter than ${NOTIF_MAX_SECONDS} seconds.`, 'error'); return; }
+    try { await putBlob(NOTIF_BLOB_ID, file); } catch (e) { toast('Could not save this file. Storage may be full.', 'error'); return; }   // IndexedDB -> included in backups
+    state.settings.notifSound = { ...getNotifSound(), sound: 'custom', customName: file.name, customSize: file.size };
+    save(); render();
+    toast(`“${file.name}” is now your notification sound`);
+  }
+  async function removeNotifSound() {
+    try { await deleteBlob(NOTIF_BLOB_ID); } catch (e) { /* ignore */ }
+    const cur = getNotifSound();
+    state.settings.notifSound = { ...cur, sound: cur.sound === 'custom' ? 'ping' : cur.sound, customName: '', customSize: 0 };
+    save(); render(); toast('Custom notification sound removed');
+  }
+
+  // events for the Notification sound card (kept apart from the alarm sound handlers)
+  $('#pageContent').addEventListener('click', (e) => {
+    const c = (s) => e.target.closest(s); let el;
+    if ((el = c('[data-nsnd-pick]'))) { updateNotifSound({ sound: el.dataset.nsndPick }); return; }
+    if ((el = c('[data-nsnd-play]'))) { togglePreviewN(el.dataset.nsndPlay); return; }
+    if (c('[data-nsnd-remove]')) { removeNotifSound(); return; }
+  });
+  $('#pageContent').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.matches('[data-nsound-file]')) { const f = t.files[0]; t.value = ''; importNotifSound(f); }
+    else if (t.matches('[data-nsnd-enabled]')) updateNotifSound({ enabled: t.checked });
+    else if (t.matches('[data-nsnd-activity]')) updateNotifSound({ activity: t.checked });
+    else if (t.matches('[data-nsnd-volume]')) { save(); if (nPreviewHandle) nPreviewHandle.stop(); nPreviewHandle = null; startNotifSound().then((h) => { nPreviewHandle = h; }); }   // hear the new level
+  });
+  $('#pageContent').addEventListener('input', (e) => {
+    if (!e.target.matches('[data-nsnd-volume]')) return;
+    const vol = Math.max(0.1, Math.min(1, Number(e.target.value) / 100));
+    state.settings.notifSound = { ...getNotifSound(), volume: vol };
+    e.target.parentElement.querySelector('.range-val').textContent = `${Math.round(vol * 100)}%`;
+  });
+  $('#pageContent').addEventListener('dragover', (e) => { const z = e.target.closest('[data-nsound-drop]'); if (z) { e.preventDefault(); z.classList.add('over'); } });
+  $('#pageContent').addEventListener('dragleave', (e) => { e.target.closest('[data-nsound-drop]')?.classList.remove('over'); });
+  $('#pageContent').addEventListener('drop', (e) => { const z = e.target.closest('[data-nsound-drop]'); if (z) { e.preventDefault(); z.classList.remove('over'); importNotifSound(e.dataTransfer.files[0]); } });
+
+  /* =====================================================================
      2. ALERT ENGINE
      Every alarm / exam reminder goes through fireAlert(): it logs the alert,
      shows an in-app toast, a Windows (OS) notification and plays the sound.
@@ -1159,6 +1283,56 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     } catch (e) { /* notifications unavailable */ }
   }
 
+  /* =====================================================================
+     APP ACTIVITY NOTIFICATIONS
+     One helper, notifyActivity(), announces important creates / edits / deletes.
+     - per-section on/off switches  (state.settings.activity.sections)
+     - separate in-app and Windows desktop switches
+     - NEVER called from save(), autosave, timers or sliders (that would be noise)
+     - the same event is only announced once inside a few seconds (de-dupe)
+     ===================================================================== */
+  const getActivityCfg = () => normalizeActivityCfg(state.settings.activity);
+  const actDedupe = createDeduper();
+  const actClip = (s, n = 60) => { s = String(s || '').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  const ACT_LABEL = { module: 'Module', assignment: 'Assignment', note: 'Note', exam: 'Exam', event: 'Timetable item', countdown: 'Countdown', study: 'Study session', file: 'Resource', resourceLink: 'Resource', lesson: 'Lesson', studyTask: 'Study task' };
+  const ACT_SECTION = { assignment: 'assignments', note: 'notes', exam: 'exams', study: 'planner', lesson: 'planner', studyTask: 'planner', file: 'files', resourceLink: 'files', module: 'general', event: 'general', countdown: 'general' };
+
+  function activityOsNotify(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+      const n = new Notification(`UniDesk · ${title}`, { body: body || '', tag: `act|${tag}`, silent: true, icon: document.querySelector('link[rel=icon]')?.href });
+      n.onclick = () => { window.focus(); n.close(); };
+      setTimeout(() => { try { n.close(); } catch (e) { /* already closed */ } }, 8000);
+    } catch (e) { /* notifications unavailable */ }
+  }
+
+  /**
+   * @param {string} section  one of ACTIVITY_SECTIONS keys
+   * @param {string} title    short headline, e.g. "Assignment created"
+   * @param {string} [body]   what it was about (item title)
+   * @param {{key?:string,force?:boolean,test?:boolean}} [opts]  key = de-dupe key; test = ignore the section switch
+   * @returns {boolean} true if something was shown
+   */
+  function notifyActivity(section, title, body = '', opts = {}) {
+    const cfg = getActivityCfg();
+    const ch = opts.test ? { inApp: cfg.inApp, desktop: cfg.desktop } : activityChannels(state.settings.activity, section);
+    if (!ch.inApp && !ch.desktop) return false;
+    const key = opts.key || `${section}|${title}|${body}`;
+    if (!opts.force && !actDedupe.allow(key)) return false;
+    if (ch.inApp) toast(body ? `${title} · ${body}` : title);
+    if (ch.desktop) activityOsNotify(title, body, key);
+    playNotifSound('activity');                            // only if 'also for app activity' is switched on
+    return true;
+  }
+
+  function updateActivity(patch) { state.settings.activity = { ...getActivityCfg(), ...patch }; save(); render(); }
+  async function requestActivityDesktop() {
+    if (!('Notification' in window)) { toast('Desktop notifications are not supported here.', 'error'); return false; }
+    let p = Notification.permission; if (p === 'default') p = await Notification.requestPermission();
+    if (p !== 'granted') { toast('Windows notifications are blocked — allow them for UniDesk in Windows settings.', 'error'); return false; }
+    return true;
+  }
+
   /**
    * Show one alert everywhere.
    * kind: 'alarm' (rings until dismissed) | 'exam' (one short sound) | 'info'
@@ -1168,7 +1342,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     save();
     toast(`🔔 ${title}`);
     osNotify(title, body + noteSuffix(ref), key || title, kind === 'alarm');
-    if (kind === 'exam' && getExamRem().sound) playShort();
+    if (kind === 'exam' && getExamRem().sound) playNotifSound(kind === 'exam' && key === 'test-notif' ? 'test' : 'exam');   // alarms keep their own sound (ringAlarm)
     updateBell();
     if (page === 'reminders' || page === 'exams') render();           // refresh "next up" texts
   }
@@ -1484,14 +1658,14 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
 
   function renderReminders() {
-    const cfg = getAlarmCfg(), ex = getExamRem(), perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    const ns = getNotifSound(), act = getActivityCfg(), cfg = getAlarmCfg(), ex = getExamRem(), perm = 'Notification' in window ? Notification.permission : 'unsupported';
     const alarms = [...(state.alarms || [])].sort((a, b) => a.time.localeCompare(b.time));
     const enabledExams = ttEntries().filter((e) => e.enabled);
     const upcoming = examPlanNow(ex).filter((p) => p.at > Date.now());
     const sounds = [...SOUND_NAMES, ...(cfg.customName ? [['custom', cfg.customName]] : [])];
     return `<div class="rm-page">${renderHeading('NEVER MISS A THING', 'Notifications & Reminders', 'Set alarms, choose your alert sound and let UniDesk remind you before every exam.', `<button class="button button-primary" data-al-new>${svgi('plus', 16)} New reminder</button>`)}
     <div class="st-grid">
-      <section class="st-card"><h3>Alarm sound</h3><p>The sound used for alarms and exam reminders. Pick one, or use a sound from your device.</p>
+      <section class="st-card"><h3>Alarm sound</h3><p>The sound used when a reminder alarm rings. Pick one, or use a sound from your device. (Notifications have their own sound below.)</p>
         <div class="snd-list">${sounds.map(([k, l]) => `<div class="snd-row ${cfg.sound === k ? 'on' : ''}"><button class="snd-pick" data-snd-pick="${k}" aria-pressed="${cfg.sound === k}"><i></i><span class="snd-name" title="${esc(l)}">${esc(l)}</span>${k === 'custom' ? '<em>your sound</em>' : ''}</button><button class="snd-play" data-snd-play="${k}" aria-label="Preview ${esc(l)}">${svgi('play', 16)}<span>Preview</span></button></div>`).join('')}</div>
         <label class="snd-add" data-sound-drop><input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" data-sound-file hidden>${svgi('upload', 20)}<span><strong>${cfg.customName ? 'Choose a different sound' : 'Use a sound from your device'}</strong><small>MP3, WAV, OGG or M4A · up to 12 MB · saved inside your backup</small></span></label>
         ${cfg.customName ? `<div class="row-btns" style="margin-top:10px"><button class="button button-quiet" data-snd-remove>Remove “${esc(cfg.customName.length > 28 ? cfg.customName.slice(0, 26) + '…' : cfg.customName)}”</button></div>` : ''}
@@ -1502,11 +1676,25 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         <label class="st-row"><span class="st-txt"><strong>Show desktop notifications</strong><small>${perm === 'granted' ? 'Allowed on this computer' : perm === 'denied' ? 'Blocked — allow notifications for UniDesk in Windows settings' : perm === 'unsupported' ? 'Not supported here' : 'You will be asked for permission'}</small></span><input type="checkbox" class="switch" data-rem-desktop ${getRem().desktop ? 'checked' : ''}></label>
         <div class="row-btns" style="margin-top:12px"><button class="button button-secondary" data-notif-test>Send a test notification</button></div>
         <p class="st-note" style="margin-top:16px">⚠️ Alarms and reminders ring while UniDesk is <b>open</b> (a minimised window is fine). If you close UniDesk completely, nothing can ring until you open it again.</p></section>
+      <section class="st-card wide"><h3>Notification sound</h3><p>A short sound for notifications such as exam reminders. It is separate from your alarm sound and alarm tracks, which are not changed.</p>
+        <label class="st-row"><span class="st-txt"><strong>Play a sound with notifications</strong><small>${ns.enabled ? 'Exam reminders play your notification sound' : 'Notifications are silent'}${ex.sound ? '' : ' · exam reminders have their sound switched off below'}</small></span><input type="checkbox" class="switch" data-nsnd-enabled ${ns.enabled ? 'checked' : ''}></label>
+        <label class="st-row"><span class="st-txt"><strong>Also for app activity messages</strong><small>Created, edited and deleted pop-ups (off by default so they stay quiet)</small></span><input type="checkbox" class="switch" data-nsnd-activity ${ns.activity ? 'checked' : ''}></label>
+        <div class="snd-list">${[...NOTIF_SOUNDS, ...(ns.customName ? [['custom', ns.customName]] : [])].map(([k, l]) => `<div class="snd-row ${ns.sound === k ? 'on' : ''}"><button class="snd-pick" data-nsnd-pick="${k}" aria-pressed="${ns.sound === k}"><i></i><span class="snd-name" title="${esc(l)}">${esc(l)}</span>${k === 'custom' ? '<em>your sound</em>' : ''}</button><button class="snd-play" data-nsnd-play="${k}" aria-label="Preview ${esc(l)}">${svgi('play', 16)}<span>Preview</span></button></div>`).join('')}</div>
+        <label class="snd-add" data-nsound-drop><input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" data-nsound-file hidden>${svgi('upload', 20)}<span><strong>${ns.customName ? 'Choose a different notification sound' : 'Use your own notification sound'}</strong><small>MP3, WAV, OGG or M4A · up to 5 MB and ${NOTIF_MAX_SECONDS} seconds · saved inside your backup</small></span></label>
+        ${ns.customName ? `<div class="row-btns" style="margin-top:10px"><button class="button button-quiet" data-nsnd-remove>Remove “${esc(ns.customName.length > 28 ? ns.customName.slice(0, 26) + '…' : ns.customName)}”</button></div>` : ''}
+        <div class="st-row pr" style="margin-top:14px"><span class="st-txt"><strong>Volume</strong></span><div class="range-ctl"><input type="range" class="range" min="10" max="100" value="${Math.round(ns.volume * 100)}" data-nsnd-volume><b class="range-val">${Math.round(ns.volume * 100)}%</b></div></div>
+        <div class="row-btns" style="margin-top:10px"><button class="button button-secondary" data-notif-test>Send a test notification</button></div></section>
+      <section class="st-card wide"><h3>App activity notifications <span class="tag ${act.inApp || act.desktop ? 'ok' : ''}">${ACTIVITY_SECTIONS.filter((s) => act.sections[s.key]).length} of ${ACTIVITY_SECTIONS.length} sections on</span></h3><p>Short messages when you add, edit or delete something important. Autosaves and timers never send one, and repeats are merged.</p>
+        <label class="st-row"><span class="st-txt"><strong>In-app pop-ups</strong><small>Small messages inside UniDesk</small></span><input type="checkbox" class="switch" data-act-inapp ${act.inApp ? 'checked' : ''}></label>
+        <label class="st-row"><span class="st-txt"><strong>Windows desktop notifications</strong><small>${perm === 'denied' ? 'Blocked — allow notifications for UniDesk in Windows settings' : perm === 'unsupported' ? 'Not supported here' : 'Also show a Windows pop-up (off by default)'}</small></span><input type="checkbox" class="switch" data-act-desktop ${act.desktop ? 'checked' : ''}></label>
+        <h4 class="st-sub">Notify me about</h4>
+        ${ACTIVITY_SECTIONS.map((s) => `<label class="st-row"><span class="st-txt"><strong>${esc(s.label)}</strong><small>${esc(s.hint)}</small></span><input type="checkbox" class="switch" data-act-sec="${s.key}" ${act.sections[s.key] ? 'checked' : ''}></label>`).join('')}
+        <div class="row-btns" style="margin-top:12px"><button class="button button-secondary" data-act-test>Send a test activity notification</button></div></section>
       <section class="st-card wide"><div class="st-card-head"><div><h3>My reminders</h3><p style="margin:0">Alarms that ring at the time you choose — once or on repeat.</p></div><button class="button button-primary" data-al-new>${svgi('plus', 16)} New reminder</button></div>
         <div class="al-list">${alarms.map(alarmRow).join('') || `<div class="p-hint" style="padding:18px 4px">No reminders yet. Create one for your morning study hour, a lab report, or anything you must not forget.</div>`}</div></section>
       <section class="st-card wide"><h3>Exam reminders <span class="tag ${enabledExams.length ? 'ok' : ''}">${enabledExams.length} exam${enabledExams.length === 1 ? '' : 's'} switched on</span></h3><p>When you switch an exam on in the <button class="text-link" data-goto-timetable>Exam timetable</button>, UniDesk sets up all of these reminders for it automatically.</p>
         <label class="st-row"><span class="st-txt"><strong>Automatic exam reminders</strong><small>Turn every exam reminder on or off at once</small></span><input type="checkbox" class="switch" data-exrem-enabled ${ex.enabled ? 'checked' : ''}></label>
-        <label class="st-row"><span class="st-txt"><strong>Play the alarm sound</strong><small>Sound with each exam reminder</small></span><input type="checkbox" class="switch" data-exrem-sound ${ex.sound ? 'checked' : ''}></label>
+        <label class="st-row"><span class="st-txt"><strong>Play a sound</strong><small>Uses your notification sound (set above)</small></span><input type="checkbox" class="switch" data-exrem-sound ${ex.sound ? 'checked' : ''}></label>
         <h4 class="st-sub">Remind me</h4><div class="seg multi lead-chips">${EXAM_LEADS.map((l) => `<button type="button" class="${ex.leads[l.key] ? 'on' : ''}" data-exrem-lead="${l.key}" title="${esc(l.hint)}">${esc(l.label)}</button>`).join('')}</div>
         <h4 class="st-sub">Your own times <small>(${ex.customLeads.length} of ${MAX_CUSTOM_LEADS})</small></h4>
         <p class="st-note" style="margin:0 0 12px">Add any time before the exam start, for example 45 minutes, 2 hours or 10 days. This only decides <b>when</b> you are reminded — the alarm sound is chosen above.</p>
@@ -1617,6 +1805,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if ((el = c('[data-snd-play]'))) { togglePreview(el.dataset.sndPlay); return; }
     if (c('[data-snd-remove]')) { removeAlarmSound(); return; }
     if (c('[data-snd-drop]') || (c('[data-sound-drop]') && !e.target.closest('input'))) { e.preventDefault(); $('#alarmSoundInput').click(); return; }
+    if (c('[data-act-test]')) { const a = getActivityCfg(); if (!a.inApp && !a.desktop) { toast('Turn on in-app or Windows notifications first.', 'error'); return; } notifyActivity('settings', 'Activity notifications are working', 'This is a test.', { force: true, test: true }); return; }
     if (c('[data-notif-test]')) { fireAlert({ key: 'test-notif', title: 'UniDesk test notification', body: 'Desktop notifications are working.', kind: 'exam' }); return; }
     if ((el = c('[data-exrem-lead]'))) { const R = getExamRem(); updateExamRem({ leads: { ...R.leads, [el.dataset.exremLead]: !R.leads[el.dataset.exremLead] } }); return; }
     if (c('[data-exlead-new]')) { openLeadForm(null); return; }
@@ -1630,6 +1819,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const t = e.target;
     if (t.matches('[data-al-toggle]')) { const a = state.alarms.find((x) => x.id === t.dataset.alToggle); if (a) { a.enabled = t.checked; if (t.checked && a.date && new Date(`${a.date}T${a.time}:00`) < new Date()) { const d = new Date(); const [h, m] = a.time.split(':').map(Number); if (new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) <= d) d.setDate(d.getDate() + 1); a.date = localISO(d); } save(); render(); } }
     else if (t.matches('[data-rem-desktop]')) { if (t.checked) enableDesktop().then(() => render()); else { state.settings.reminders = { ...getRem(), desktop: false }; save(); render(); } }
+    else if (t.matches('[data-act-inapp]')) updateActivity({ inApp: t.checked });
+    else if (t.matches('[data-act-desktop]')) { if (t.checked) requestActivityDesktop().then((ok) => updateActivity({ desktop: ok })); else updateActivity({ desktop: false }); }
+    else if (t.matches('[data-act-sec]')) updateActivity({ sections: { ...getActivityCfg().sections, [t.dataset.actSec]: t.checked } });
     else if (t.matches('[data-exrem-enabled]')) updateExamRem({ enabled: t.checked });
     else if (t.matches('[data-exlead-toggle]')) { const R = getExamRem(); updateExamRem({ customLeads: R.customLeads.map((l) => (l.id === t.dataset.exleadToggle ? { ...l, enabled: t.checked } : l)) }); }
     else if (t.matches('[data-exrem-sound]')) { state.settings.examRem = { ...getExamRem(), sound: t.checked }; save(); }
@@ -1771,7 +1963,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function renderRevisionExams(){const exams=[...state.exams].filter(e=>e.date).sort((a,b)=>a.date.localeCompare(b.date));return `<div class="study-toolbar"><h2>Exam preparation</h2>${studyButton('＋ Add exam','data-add="exam"',true)}</div>${exams.length?exams.map(e=>{const topics=lessonList().filter(l=>l.moduleId===e.moduleId),revised=topics.filter(l=>l.examRevisions?.includes(e.id)).length,days=Math.ceil((new Date(e.date+'T00:00:00')-new Date(todayISO()+'T00:00:00'))/864e5);return `<section class="exam-prep"><div class="study-toolbar"><div><h2>${esc(e.name)}</h2><small>${esc(moduleName(e.moduleId))} · ${fmtDate(e.date)}</small></div><strong class="exam-days">${days>=0?`${days} days left`:'Exam passed'}</strong>${studyButton('Open exam',`data-study-open-exam="${e.id}"`)}</div><div class="goal-bar"><span style="--w:${topics.length?revised/topics.length*100:0}%"></span></div><p>${revised} / ${topics.length} topics revised</p>${topics.map(l=>`<label class="revision-topic"><input type="checkbox" data-exam-topic="${e.id}:${l.id}" ${l.examRevisions?.includes(e.id)?'checked':''}><span>${esc(l.title)}</span></label>`).join('')||'<p class="p-hint">No topics added for this module.</p>'}${studyButton('＋ Add topic',`data-exam-add-topic="${e.moduleId}"`)}</section>`;}).join(''):emptyState('No exams scheduled','',studyButton('＋ Add exam','data-add="exam"'))}`;}
   function renderStudyAnalytics(){const goals=state.studyGoals||{daily:60,weekly:300,monthly:1200},logs=focusList(),today=todayISO(),days=Array.from({length:7},(_,i)=>addDays(today,-6+i)),values=days.map(d=>logs.filter(l=>l.date===d).reduce((n,l)=>n+l.seconds/60,0)),max=Math.max(1,...values),byModule=activeModules().map(m=>({m,lessons:lessonList().filter(l=>l.moduleId===m.id),minutes:logs.filter(l=>l.moduleId===m.id).reduce((n,l)=>n+l.seconds/60,0)})).filter(x=>x.lessons.length||x.minutes);const productive=values.some(v=>v>0)?fmtDate(days[values.indexOf(Math.max(...values))],{weekday:'long'}):'—';return `<div class="analytics-grid"><section class="analytics-section"><div class="study-toolbar"><h2>Focus this week</h2><span class="tag">Minutes</span></div><div class="study-chart" role="img" aria-label="Daily focused study minutes">${days.map((d,i)=>`<div><strong>${Math.round(values[i])}</strong><div class="study-chart-track"><i style="--bar:${Math.max(2,values[i]/max*100)}%"></i></div><small>${fmtDate(d,{weekday:'short'})}</small></div>`).join('')}</div><p class="p-hint">Most productive day · ${productive}</p></section><section class="analytics-section"><div class="study-toolbar"><h2>Study goals</h2>${studyButton('Edit goals','id="editStudyGoals"')}</div>${[['daily','Today',logs.filter(l=>l.date===today)],['weekly','This week',logs.filter(l=>l.date>=addDays(today,-(new Date(today+'T12:00:00').getDay()+6)%7))],['monthly','This month',logs.filter(l=>l.date.slice(0,7)===today.slice(0,7))]].map(([key,label,list])=>{const mins=list.reduce((n,l)=>n+l.seconds/60,0),target=Number(goals[key]);return `<div class="study-goal"><div><strong>${label}</strong><span>${Math.round(mins)} / ${target} min</span></div><div class="goal-bar"><span style="--w:${Math.min(100,mins/target*100)}%"></span></div></div>`;}).join('')}</section><section class="analytics-section wide"><h2>Subject progress</h2>${byModule.length?byModule.map(({m,lessons,minutes})=>{const done=lessons.filter(l=>lessonStatus(l)==='Completed').length,count=lessons.reduce((n,l)=>n+(l.completions?.length||0),0);return `<div class="subject-progress"><strong>${esc(m.name)}</strong><small>Year ${m.year} · Semester ${m.semester} · ${done}/${lessons.length} lessons · ${count} completions · ${Math.round(minutes)} focused min</small><div class="goal-bar"><span style="--w:${lessons.length?done/lessons.length*100:0}%"></span></div></div>`;}).join(''):'<p class="p-hint">No study activity yet.</p>'}</section></div>`;}
   function renderBacklog(){const list=lessonList().filter(l=>lessonStatus(l)!=='Completed');return `<div class="study-toolbar"><h2>Backlog</h2>${studyButton('✦ Schedule backlog','id="smartPlan"',true)}</div>${list.map(l=>`<div class="lesson-row"><div class="lesson-main"><strong>${esc(l.title)}</strong><small>${esc(moduleName(l.moduleId))}</small></div>${studyButton('Schedule',`data-revise-lesson="${l.id}"`)}</div>`).join('')||'<p class="p-hint">No unfinished lessons.</p>'}${renderStudyTasks()}`;}
-  function openSmartPlan(){const end=addDays(todayISO(),13);showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>Smart study plan</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="smartPlanForm"><div class="modal-body"><div class="form-grid"><div class="form-field"><label>Start date</label><input type="date" name="start" value="${todayISO()}" required></div><div class="form-field"><label>End date</label><input type="date" name="end" value="${end}" required></div><div class="form-field"><label>Sessions per day</label><input type="number" name="capacity" min="1" max="8" value="2" required></div><div class="form-field"><label>First session starts</label><input type="time" name="startTime" value="17:00" required></div><div class="form-field"><label>Session minutes</label><input type="number" name="minutes" min="10" max="180" value="25" required></div></div><h3>Available days</h3><div class="available-days">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label><input type="checkbox" name="weekday" value="${i}" ${i>0&&i<6?'checked':''}>${d}</label>`).join('')}</div></div><div class="modal-foot">${studyButton('Cancel','type="button" data-close-modal')}${studyButton('Generate plan','type="submit"',true)}</div></form></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#smartPlanForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget),start=f.get('start'),end=f.get('end'),weekdays=f.getAll('weekday').map(Number),capacity=Number(f.get('capacity')),minutes=Number(f.get('minutes')),time=f.get('startTime');if(end<start||!weekdays.length){toast('Choose a valid date range and at least one day.','error');return;}const items=[...lessonList().filter(l=>lessonStatus(l)!=='Completed'&&!state.sessions.some(s=>s.lessonId===l.id&&!s.completed)).map(l=>({id:l.id,title:l.title,moduleId:l.moduleId,lessonId:l.id})),...taskList().filter(t=>!t.completed&&!state.sessions.some(s=>s.taskId===t.id&&!s.completed)).map(t=>({id:t.id,title:t.title,moduleId:t.moduleId,taskId:t.id}))],plan=smartDistribute(items,start,end,weekdays,capacity,state.sessions);const base=Number(time.slice(0,2))*60+Number(time.slice(3));const hhmm=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;let added=0;for(const p of plan.scheduled){let st=base+p.slot*(minutes+5);while(st+minutes<=1440&&state.sessions.some(s=>s.date===p.date&&s.startTime&&hhmm(st)<(s.endTime||hhmm(Number(s.startTime.slice(0,2))*60+Number(s.startTime.slice(3))+(Number(s.duration)||1)*60))&&hhmm(st+minutes)>s.startTime))st+=minutes+5;if(st+minutes>1440)continue;state.sessions.push({...p,id:uid(),type:'Study',completed:false,date:p.date,startTime:hhmm(st),endTime:hhmm(st+minutes),duration:minutes/60,notes:'',createdAt:new Date().toISOString()});added++;}save();closeModal();studyTab='Schedule';if(plan.scheduled[0])studyDate=plan.scheduled[0].date;render();toast(`${added} sessions scheduled · ${items.length-added} remain in backlog`);};}
+  function openSmartPlan(){const end=addDays(todayISO(),13);showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>Smart study plan</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="smartPlanForm"><div class="modal-body"><div class="form-grid"><div class="form-field"><label>Start date</label><input type="date" name="start" value="${todayISO()}" required></div><div class="form-field"><label>End date</label><input type="date" name="end" value="${end}" required></div><div class="form-field"><label>Sessions per day</label><input type="number" name="capacity" min="1" max="8" value="2" required></div><div class="form-field"><label>First session starts</label><input type="time" name="startTime" value="17:00" required></div><div class="form-field"><label>Session minutes</label><input type="number" name="minutes" min="10" max="180" value="25" required></div></div><h3>Available days</h3><div class="available-days">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label><input type="checkbox" name="weekday" value="${i}" ${i>0&&i<6?'checked':''}>${d}</label>`).join('')}</div></div><div class="modal-foot">${studyButton('Cancel','type="button" data-close-modal')}${studyButton('Generate plan','type="submit"',true)}</div></form></div>`);$$('[data-close-modal]').forEach(b=>b.onclick=closeModal);$('#smartPlanForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget),start=f.get('start'),end=f.get('end'),weekdays=f.getAll('weekday').map(Number),capacity=Number(f.get('capacity')),minutes=Number(f.get('minutes')),time=f.get('startTime');if(end<start||!weekdays.length){toast('Choose a valid date range and at least one day.','error');return;}const items=[...lessonList().filter(l=>lessonStatus(l)!=='Completed'&&!state.sessions.some(s=>s.lessonId===l.id&&!s.completed)).map(l=>({id:l.id,title:l.title,moduleId:l.moduleId,lessonId:l.id})),...taskList().filter(t=>!t.completed&&!state.sessions.some(s=>s.taskId===t.id&&!s.completed)).map(t=>({id:t.id,title:t.title,moduleId:t.moduleId,taskId:t.id}))],plan=smartDistribute(items,start,end,weekdays,capacity,state.sessions);const base=Number(time.slice(0,2))*60+Number(time.slice(3));const hhmm=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;let added=0;for(const p of plan.scheduled){let st=base+p.slot*(minutes+5);while(st+minutes<=1440&&state.sessions.some(s=>s.date===p.date&&s.startTime&&hhmm(st)<(s.endTime||hhmm(Number(s.startTime.slice(0,2))*60+Number(s.startTime.slice(3))+(Number(s.duration)||1)*60))&&hhmm(st+minutes)>s.startTime))st+=minutes+5;if(st+minutes>1440)continue;state.sessions.push({...p,id:uid(),type:'Study',completed:false,date:p.date,startTime:hhmm(st),endTime:hhmm(st+minutes),duration:minutes/60,notes:'',createdAt:new Date().toISOString()});added++;}save();closeModal();studyTab='Schedule';if(plan.scheduled[0])studyDate=plan.scheduled[0].date;render();notifyActivity('planner',`${added} study session${added===1?'':'s'} scheduled`,`${items.length-added} remain in backlog`,{key:'smart-plan'});};}
   function openGoals(){const g=state.studyGoals||{daily:60,weekly:300,monthly:1200};showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Study goals</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="studyGoalsForm"><div class="modal-body form-grid">${[['daily','Daily minutes'],['weekly','Weekly minutes'],['monthly','Monthly minutes']].map(([k,l])=>`<div class="form-field"><label>${l}</label><input name="${k}" type="number" min="1" value="${g[k]}" required></div>`).join('')}</div><div class="modal-foot">${studyButton('Save goals','type="submit"',true)}</div></form></div>`);$('[data-close-modal]').onclick=closeModal;$('#studyGoalsForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);state.studyGoals={daily:Number(f.get('daily')),weekly:Number(f.get('weekly')),monthly:Number(f.get('monthly'))};save();closeModal();render();};}
   function bindStudy(){
     $$('[data-study-tab]').forEach(b=>b.onclick=()=>{studyTab=b.dataset.studyTab;render();});
@@ -1793,7 +1985,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     };
     $$('[data-edit-lesson]').forEach(b=>b.onclick=()=>openForm('lesson',b.dataset.editLesson));
     $$('[data-revise-lesson]').forEach(b=>b.onclick=()=>{const l=lessonList().find(l=>l.id===b.dataset.reviseLesson);if(l)openForm('study',null,{title:`Revise: ${l.title}`,moduleId:l.moduleId,lessonId:l.id,date:addDays(todayISO(),3),duration:25/60});});
-    $$('[data-study-task-toggle]').forEach(b=>b.onclick=()=>{const t=taskList().find(t=>t.id===b.dataset.studyTaskToggle);if(t){t.completed=!t.completed;save();render();}});
+    $$('[data-study-task-toggle]').forEach(b=>b.onclick=()=>{const t=taskList().find(t=>t.id===b.dataset.studyTaskToggle);if(t){t.completed=!t.completed;save();render();if(t.completed)notifyActivity('planner','Study task completed',actClip(t.title),{key:'task-done:'+t.id});}});
     $$('[data-edit-study-task]').forEach(b=>b.onclick=()=>openForm('studyTask',b.dataset.editStudyTask));
     $$('[data-exam-add-topic]').forEach(b=>b.onclick=()=>openForm('lesson',null,{moduleId:b.dataset.examAddTopic}));
     $$('[data-study-open-exam]').forEach(b=>b.onclick=()=>{setPage('exams');openForm('exam',b.dataset.studyOpenExam);});
