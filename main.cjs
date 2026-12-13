@@ -61,7 +61,7 @@ else {
         if (fs.existsSync(shortcut)) shell.writeShortcutLink(shortcut, 'update', { appUserModelId: 'UniDesk', icon: process.execPath, iconIndex: 0 });
       }
     }
-    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications'));
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications' || permission === 'fullscreen'));
     const drive = createDrive({ file: path.join(app.getPath('userData'), 'google-drive.bin'), builtin: path.join(__dirname, 'google-client.json'), safeStorage, openExternal: url => shell.openExternal(url) });
     ipcMain.handle('drive', async (event, action, ...args) => {
       try {

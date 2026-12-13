@@ -16,6 +16,7 @@ import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDedupe
 import { MAX_TAGS, classifyFile, parseOnlineUrl, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, defaultLinkTitle, mediaBlobIds, thumbBlobId, totalLocalBytes, PROVIDER_LABEL, SUPPORTED_LINKS_HINT, THUMB_MAX, THUMB_QUALITY, VIDEO_THUMB_TIMEOUT_MS, markLargeForBackup, BACKUP_MEDIA_MAX } from './media-rules.js'; // Media Library
 import { UNDO_BULK_LIMIT, UNDO_GESTURE_MS, snapshotOf, diffSnapshots, applyChanges, labelFor, createUndoManager, shortcutAction, isEditableTarget } from './undo-rules.js'; // Undo / Redo
 import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
+import { mountMediaPlayer } from './media-player.js';                              // Media Library video / audio player
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -1851,9 +1852,21 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         src = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: m.mime })); revoke = src;
       } catch (e) { toast('Could not open this file.', 'error'); return; }
     }
-    const view = m.type === 'audio' ? `<div class="media-audio"><div class="media-audio-art" aria-hidden="true">♪</div><audio src="${esc(src)}" controls preload="metadata" style="width:100%"></audio></div>` : m.type === 'video' ? `<video src="${esc(src)}" controls preload="metadata" playsinline style="max-width:100%;max-height:62vh;border-radius:8px;background:#000"></video>` : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
+    const playable = m.type === 'video' || m.type === 'audio';
+    const view = playable ? '<div data-media-player></div>' : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
     showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>${esc(m.title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body" style="text-align:center">${view}${m.caption ? `<p style="margin:12px 0 0;color:var(--bright)">${esc(m.caption)}</p>` : ''}${(m.tags || []).length ? `<div class="media-tags" style="justify-content:center;margin-top:8px">${m.tags.map((t) => `<span class="media-tag">#${esc(t)}</span>`).join('')}</div>` : ''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Close</button></div></div>`);
-    $$('[data-close-modal]').forEach((b) => (b.onclick = () => { closeModal(); if (revoke) URL.revokeObjectURL(revoke); }));
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    const host = $('#modalRoot [data-media-player]');
+    const player = host && mountMediaPlayer(host, { src, type: m.type, title: m.title, fileName: m.fileName, online: m.source === 'online', revokeSrc: !!revoke, notify: (text) => toast(text, 'error') });
+    // Release on any way out: Close, ×, Escape, or another dialog replacing this one.
+    const shown = $('#modalRoot').firstElementChild;
+    const watch = new MutationObserver(() => {
+      if (shown.isConnected) return;
+      watch.disconnect();
+      if (player) player.destroy(); else if (revoke) URL.revokeObjectURL(revoke);
+    });
+    watch.observe($('#modalRoot'), { childList: true });
+    if (player) setTimeout(() => $('.mp', host)?.focus(), 80);   // after showModal's own focus
   }
 
   document.addEventListener('error', (e) => { if (e.target?.matches?.('img[data-media-img]')) e.target.remove(); }, true);   // broken online thumbnail: keep the placeholder
