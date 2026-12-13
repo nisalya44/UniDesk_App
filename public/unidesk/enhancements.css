@@ -1164,3 +1164,13 @@ body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-st
 .bk-mark.bad{background:#ff8b8b}
 .bk-group{margin:14px 0 6px;color:var(--bright);font-size:14px}
 .bk-result{margin:0;padding-left:18px;color:var(--soft);line-height:1.7}
+
+/* Automatic backup card */
+.auto-on{display:flex;gap:8px;align-items:center;margin:6px 0 12px}
+.auto-grid{display:flex;flex-wrap:wrap;gap:12px}
+.auto-field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--soft)}
+.auto-field[hidden],.auto-days[hidden]{display:none}
+.auto-field select,.auto-field input{padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#161b28;color:#eef1f8;min-width:130px}
+.auto-days{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px}
+.auto-status{margin-top:12px;line-height:1.8}
+.auto-error{color:#ff8b8b}

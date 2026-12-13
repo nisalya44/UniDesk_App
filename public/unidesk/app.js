@@ -1,5 +1,6 @@
 import { createBackup, readBackup, validateState } from './backup.js';
 import { SECTIONS, SECTION_IDS, pickSections, selectRecords, countItems, availableSections, mergeSections } from './backup-sections.js';
+import * as auto from './auto-backup.js';
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
 import { readPdfDocument } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
@@ -202,7 +203,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-calendar-date]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.calendarDate;render();});
     if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();notifyActivity('profile','Profile saved',actClip(state.profile.name),{key:'profile-save'});};
     $$('[data-theme]').forEach(b=>b.onclick=()=>setTheme(b.dataset.theme));
-    if($('#exportData'))$('#exportData').onclick=()=>exportData();bindDrive();
+    if($('#exportData'))$('#exportData').onclick=()=>exportData();bindDrive();bindAuto();
     if($('#importData'))$('#importData').onclick=()=>$('#importInput').click();
     if($('#importInput'))$('#importInput').onchange=importData;
     if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();notifyActivity('settings','Grading scale saved','',{key:'grade-scale'});};
@@ -322,8 +323,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const source=captureWorkspace();
     sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runExport(ids,all,deliver)});
   }
-  async function runExport(ids,all,deliver){
-    try{
+  async function buildBackup(ids,all){
       const full=captureWorkspace(),snapshot=all?full:pickSections(full,ids);
       let records=cloudUser?[]:await allLocalBlobs();
       if(!all)records=selectRecords(full,records,ids);
@@ -336,7 +336,11 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
       for(const id of required){if(have.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create the backup: missing file ${(snapshot.files?.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});have.add(id);}
       const options=all?{}:{sections:ids,moduleRefs:(full.modules||[]).map(m=>({id:m.id,code:m.code}))};
-      const blob=await createBackup(snapshot,records,options),stamp=deliver?`-${Date.now()}`:'';
+      return {blob:await createBackup(snapshot,records,options),records};
+  }
+  async function runExport(ids,all,deliver){
+    try{
+      const {blob,records}=await buildBackup(ids,all),stamp=deliver?`-${Date.now()}`:'';
       if(deliver){const cloudName=`unidesk-${all?'complete':'partial'}-${todayISO()}${stamp}.unidesk`;await deliver(cloudName,new Uint8Array(await blob.arrayBuffer()));backupResult(true,'Saved to Google Drive',`${cloudName} was uploaded.`,[['Included',sectionLabels(ids)]]);return;}
       const url=URL.createObjectURL(blob),a=document.createElement('a'),name=`unidesk-${all?'complete':'partial'}-${todayISO()}.unidesk`;
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
@@ -413,6 +417,70 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       });
     }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span><div class="setting-actions"><button class="button button-quiet" id="driveReset">Reset Google setup</button></div>`;$('#driveReset').onclick=async()=>{await driveApi.disconnect();bindDrive();};}
   }
+
+  // ---- automatic backups (rules in auto-backup.js). Settings stay on this PC, outside backups.
+  const AUTO_KEY='unidesk-auto-backup';
+  const autoLoad=()=>{try{const v=JSON.parse(localStorage.getItem(AUTO_KEY))||{};return {cfg:{...auto.DEFAULTS,...v.cfg},status:v.status||{}};}catch{return {cfg:{...auto.DEFAULTS},status:{}};}};
+  const autoSave=(cfg,status)=>localStorage.setItem(AUTO_KEY,JSON.stringify({cfg,status}));
+  let autoRunning=false;
+  const when=t=>t?new Date(t).toLocaleString([],{weekday:'short',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}):'Never';
+  function autoStatus(){
+    const el=$('#autoStatus');if(!el)return;
+    const {cfg,status}=autoLoad(),next=auto.nextRun(cfg,status);
+    const nextText=!cfg.on?'Off':autoRunning?'Backing up now…':!next?'Not scheduled':next.due?'Due now':when(next.time);
+    el.innerHTML=`<strong>Next run:</strong> ${esc(nextText)}<br><strong>Last success:</strong> ${esc(when(status.lastSuccess))}${status.error?`<br><span class="auto-error"><strong>Last attempt failed:</strong> ${esc(status.error)} (${esc(when(status.errorAt))}${status.gaveUp===status.retryKey?', gave up for that day':', will retry inside the window'})</span>`:''}`;
+  }
+  async function autoTick(){
+    if(autoRunning||!driveApi)return;
+    const {cfg,status}=autoLoad(),run=auto.nextRun(cfg,status);
+    if(!run?.due)return autoStatus();
+    autoRunning=true;autoStatus();
+    let result;
+    try{
+      const s=await driveApi.status();if(!s.connected)throw new Error('Google Drive is not connected.');
+      const name=`unidesk-auto-${run.key}.unidesk`;
+      // Already uploaded (for example, the app closed before recording it)? Do not upload twice.
+      if(!(await driveApi.list()).some(f=>f.name===name)){
+        const {blob}=await buildBackup(SECTION_IDS,true),bytes=new Uint8Array(await blob.arrayBuffer());
+        if(Date.now()>=run.end.getTime())throw new Error('The backup window closed before the upload could start.');
+        await driveApi.upload(name,bytes,run.end.getTime());
+      }
+      result=latest=>auto.succeeded(latest,run.key);
+      notifyActivity('backups','Automatic backup saved',name,{key:`auto-${run.key}`});
+    }catch(error){
+      result=latest=>auto.failed(latest,run.key,error.message||'Backup failed.');
+      toast('Automatic backup failed. See Settings → Data & backup.');
+    }
+    const latest=autoLoad();autoSave(latest.cfg,result(latest.status));
+    autoRunning=false;autoStatus();
+  }
+  function bindAuto(){
+    const box=$('#autoBox');if(!box)return;
+    if(!driveApi){box.innerHTML='<span class="form-help">Available in the installed desktop app only.</span>';return;}
+    const {cfg}=autoLoad(),option=(v,label,current)=>`<option value="${v}" ${v===current?'selected':''}>${label}</option>`;
+    const field=(label,control,show='')=>`<label class="auto-field" ${show?`data-show="${show}"`:''}><span>${label}</span>${control}</label>`;
+    box.innerHTML=`<label class="auto-on"><input type="checkbox" id="autoOn" ${cfg.on?'checked':''}> Turn on automatic backup</label><div class="auto-grid">
+      ${field('Destination','<select id="autoDest"><option value="drive">Google Drive</option></select>')}
+      ${field('Repeat',`<select id="autoEvery">${['daily','weekly','monthly','yearly','custom'].map(v=>option(v,v==='custom'?'Every N days':v[0].toUpperCase()+v.slice(1),cfg.every)).join('')}</select>`)}
+      ${field('Month',`<select id="autoMonth">${Array.from({length:12},(_,i)=>option(i+1,new Date(2026,i,1).toLocaleString([],{month:'long'}),cfg.month)).join('')}</select>`,'yearly')}
+      ${field('Day of month',`<input type="number" id="autoDay" min="1" max="31" value="${cfg.day}">`,'monthly yearly')}
+      ${field('Every how many days',`<input type="number" id="autoGap" min="1" max="365" value="${cfg.gap}">`,'custom')}
+      ${field('Only between',`<input type="time" id="autoFrom" value="${cfg.from}">`)}
+      ${field('and',`<input type="time" id="autoTo" value="${cfg.to}">`)}</div>
+      <div class="auto-days" data-show="weekly">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((n,i)=>`<label><input type="checkbox" value="${i}" ${cfg.days.includes(i)?'checked':''}> ${n}</label>`).join('')}</div>
+      <div class="setting-actions"><button class="button button-primary" id="autoSaveBtn">Save schedule</button></div><p id="autoStatus" class="auto-status" aria-live="polite"></p>`;
+    const show=()=>$$('[data-show]',box).forEach(el=>el.hidden=!el.dataset.show.split(' ').includes($('#autoEvery').value));
+    $('#autoEvery').onchange=show;show();
+    $('#autoSaveBtn').onclick=()=>{
+      const next={on:$('#autoOn').checked,destination:'drive',every:$('#autoEvery').value,days:$$('.auto-days input:checked',box).map(i=>Number(i.value)),day:Number($('#autoDay').value),month:Number($('#autoMonth').value),gap:Number($('#autoGap').value),from:$('#autoFrom').value,to:$('#autoTo').value,since:Date.now()};
+      const problem=auto.validate(next);if(problem)return toast(problem);
+      // A new schedule clears old failures but remembers the last backed-up day.
+      const {status}=autoLoad();autoSave(next,{done:status.done,lastSuccess:status.lastSuccess});
+      toast('Schedule saved');autoTick();
+    };
+    autoStatus();
+  }
+  setInterval(autoTick,30000);setTimeout(autoTick,8000);
 
   // Header interactions
   $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
@@ -683,8 +751,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a full backup (default), or choose only the sections you want to include.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
       <section class="st-card"><h3>Restore a backup</h3><p>Restore everything, or pick what to replace and keep the rest. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
       <section class="st-card wide"><h3>Google Drive backup</h3><p>Manual backup and restore. UniDesk can only see the files it uploaded. Sign-in data is encrypted by Windows; backup files are not password-protected.</p><div id="driveBox"></div></section>
+      <section class="st-card wide"><h3>Automatic backup</h3><p>Full backups on your schedule, only inside your time window. UniDesk must be open. Old backups stay in Drive until you delete them.</p><div id="autoBox"></div></section>
       <section class="st-card"><h3>Archived modules</h3><p>Restore a module to bring it back into the academic year and semester navigation.</p>${arch.length?arch.map(m=>`<div class="list-row"><div class="list-main"><strong>${esc(m.name)}</strong><small>${yearPath(m.year,m.semester)}</small></div><button class="button button-quiet" data-unarchive-module="${m.id}">Restore</button></div>`).join(''):'<span class="form-help">No archived modules.</span>'}</section>
-      <section class="st-card"><h3>Data &amp; privacy</h3><p>Guest work stays in this browser. Signed-in work and uploaded files are saved privately in Lovable Cloud.</p><div class="tag">LOCAL-FIRST MODE</div><p style="margin-top:16px">Sign in to save your workspace and resources privately in Lovable Cloud.</p><div class="tag">CLOUD SYNC AVAILABLE</div></section></div>`;
+      <section class="st-card"><h3>Data &amp; privacy</h3><p>Your workspace is stored on this computer. It is uploaded only if you connect Google Drive and back it up, manually or on a schedule you set.</p><div class="tag">LOCAL-FIRST MODE</div></section></div>`;
     }
     return `${renderHeading('MAKE IT YOURS','Settings','Personalise your profile, theme, background and preferences.')}<div class="tabs st-tabs">${tabs.map(t=>`<button class="tab-btn ${settingsTab===t?'active':''}" data-st-tab="${t}">${t}</button>`).join('')}</div>${body}`;
   }

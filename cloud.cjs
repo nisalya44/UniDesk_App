@@ -99,10 +99,13 @@ function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalT
       access = null;
       fs.rmSync(file, { force: true });
     },
-    async upload(name, bytes) {
+    async upload(name, bytes, deadline) {
+      // Automatic backups pass the window end, so an upload is cut off rather than overrun it.
+      if (deadline && Date.now() >= deadline) throw new Error('The backup window has closed.');
+      const signal = deadline ? AbortSignal.timeout(deadline - Date.now()) : undefined;
       if (!/^[\w.-]+\.unidesk$/.test(name)) throw new Error('Invalid backup name.');
-      const start = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, appProperties: { app: 'unidesk' } }) });
-      const result = await (await api(start.headers.get('location'), { method: 'PUT', headers: { 'Content-Type': 'application/zip' }, body: bytes })).json();
+      const start = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, appProperties: { app: 'unidesk' } }) });
+      const result = await (await api(start.headers.get('location'), { method: 'PUT', signal, headers: { 'Content-Type': 'application/zip' }, body: bytes })).json();
       return { id: result.id };
     },
     async list() {
