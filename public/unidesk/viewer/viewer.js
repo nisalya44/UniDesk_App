@@ -7,7 +7,8 @@ const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.ke
 
 function shell() {
   const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./viewer.css', import.meta.url).href });
-  document.head.append(css);
+  css.dataset.pv = '';
+  if (!document.querySelector('link[data-pv]')) document.head.append(css);
   root = Object.assign(document.createElement('div'), { className: 'pv' });
   root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'PDF viewer');
   const b = (a, label, title) => `<button data-a="${a}" title="${title}" aria-label="${title}">${label}</button>`;

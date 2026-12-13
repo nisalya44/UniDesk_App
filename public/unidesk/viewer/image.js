@@ -17,6 +17,7 @@ export function openImages(list, start = 0) {
   items = [...list]; 
   const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./image.css', import.meta.url).href });
   css.onload = () => root && apply(true);
+  css.dataset.iv = '';
   root = Object.assign(document.createElement('div'), { className: 'iv' });
   root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Image viewer');
   const b = (a, t, tip) => `<button data-a="${a}" title="${tip}" aria-label="${tip}">${t}</button>`;
@@ -25,7 +26,8 @@ export function openImages(list, start = 0) {
   ${b('fav', '☆', 'Favourite (F)')}${b('slide', '▶', 'Slideshow (S)')}<select aria-label="Slideshow interval"><option value="3">3s</option><option value="5">5s</option><option value="10">10s</option></select>
   ${b('edit', 'Adjust', 'Adjust (Ctrl+E)')}${b('info', 'Info', 'Information (I)')}${b('bg', 'BG', 'Background')}${b('copy', 'Copy', 'Copy image (Ctrl+C)')}${b('save', 'Save copy', 'Save edited copy (Ctrl+S)')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close (Esc)')}<span class="iv-msg" aria-live="polite"></span></div>
   <div class="iv-body"><div class="iv-stage"></div><aside class="iv-panel" hidden></aside></div><div class="iv-strip"></div><input type="file" accept="image/*" multiple hidden>`;
-  document.head.append(css); document.body.append(root);
+  if (!document.querySelector('link[data-iv]')) document.head.append(css);
+  document.body.append(root);
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; t.dataset.i ? show(+t.dataset.i) : act(t.dataset.a); };
   $('input[type=file]').onchange = e => { add(e.target.files); e.target.value = ''; };
   root.ondragover = e => e.preventDefault();
