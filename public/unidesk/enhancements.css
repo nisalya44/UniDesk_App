@@ -1141,3 +1141,26 @@ body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-st
 .np-item>.note-add{justify-self:start;margin:0 0 6px 24px}
 .note-input{width:100%;min-height:160px;resize:vertical;line-height:1.55}
 .alarm-card p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto}
+
+/* Selective backup & restore dialogs (no animations, so nothing can lag) */
+.modal.bk-modal{display:flex;flex-direction:column;width:min(580px,100%);max-height:calc(100vh - 48px);overflow:hidden}
+.bk-modal .modal-head h2{display:flex;align-items:center;gap:10px}
+.bk-modal .modal-body{overflow-y:auto;min-height:0}
+.bk-intro{margin:0 0 14px;color:var(--soft);line-height:1.55}
+.bk-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.bk-tools span{margin-left:auto;color:var(--dim);font-size:13px}
+.bk-list{display:grid;gap:6px}
+.bk-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.bk-row input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.bk-row.off{opacity:.5;cursor:default}
+.bk-text{display:flex;flex-direction:column;flex:1;min-width:0}
+.bk-text strong{color:var(--bright);font-size:14px}
+.bk-text em{font-style:normal;font-weight:500;color:var(--dim);margin-left:4px}
+.bk-text small{color:var(--dim);font-size:12px}
+.bk-tag{flex:none;font-size:12px;color:var(--dim)}
+.bk-tag.replace{color:var(--accent);font-weight:700}
+.bk-mark{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;color:#10131c;font-size:16px}
+.bk-mark.ok{background:#6fdc9f}
+.bk-mark.bad{background:#ff8b8b}
+.bk-group{margin:14px 0 6px;color:var(--bright);font-size:14px}
+.bk-result{margin:0;padding-left:18px;color:var(--soft);line-height:1.7}

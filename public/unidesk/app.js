@@ -1,4 +1,5 @@
-import { createBackup, readBackup } from './backup.js';
+import { createBackup, readBackup, validateState } from './backup.js';
+import { SECTIONS, SECTION_IDS, pickSections, selectRecords, countItems, availableSections, mergeSections } from './backup-sections.js';
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
 import { readPdfDocument } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
@@ -290,48 +291,99 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if(v.timer)Object.assign(timer,v.timer,{running:false,deadline:0,lastTick:0});
   }
   async function allLocalBlobs(){const db=await openDB();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readonly'),r=tx.objectStore('blobs').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}finally{db.close();}}
-  async function replaceLocalBackup(incoming,records){
+  async function replaceLocalBackup(incoming,records,deleteIds=null){
     const db=await openDB(),previous=localStorage.getItem(STORAGE_KEY);
-    try{await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite'),store=tx.objectStore('blobs');store.clear();for(const record of records)store.put(record);
+    try{await new Promise((resolve,reject)=>{const tx=db.transaction('blobs','readwrite'),store=tx.objectStore('blobs');if(deleteIds===null)store.clear();else for(const id of deleteIds)store.delete(id);for(const record of records)store.put(record);
       try{localStorage.setItem(STORAGE_KEY,JSON.stringify(incoming));}catch(error){tx.abort();reject(error);return;}
       tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>{if(previous===null)localStorage.removeItem(STORAGE_KEY);else localStorage.setItem(STORAGE_KEY,previous);reject(tx.error||new Error('Restore failed. Your original workspace was retained.'));};
     });}finally{db.close();}
   }
-  async function exportData(){
-    const button=$('#exportData');if(button){button.disabled=true;button.textContent='Preparing complete backup…';}
+  // ---- selective backup & restore (section rules live in backup-sections.js)
+  const sectionLabels=ids=>SECTIONS.filter(s=>ids.includes(s.id)).map(s=>s.label);
+  // One checklist for both dialogs. Everything available starts ticked (full backup / restore).
+  function sectionPicker({title,intro,source,available,action,onConfirm,tags}){
+    const rows=SECTIONS.map(s=>{const ok=available.includes(s.id),n=ok?countItems(source,s.id):null;return `<label class="bk-row${ok?'':' off'}"><input type="checkbox" value="${s.id}" ${ok?'checked':'disabled'}><span class="bk-text"><strong>${esc(s.label)}${n===null?'':` <em>${n}</em>`}</strong><small>${ok?esc(s.hint):'Not in this backup, so yours stays as it is'}</small></span>${ok&&tags?`<span class="bk-tag" data-bk-tag></span>`:''}</label>`;}).join('');
+    showModal(`<div class="modal bk-modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p class="bk-intro">${intro}</p><div class="bk-tools"><button type="button" class="button button-quiet" data-bk-all>Select all</button><button type="button" class="button button-quiet" data-bk-none>Clear all</button><span id="bkCount" aria-live="polite"></span></div><div class="bk-list">${rows}</div></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" id="bkConfirm"></button></div></div>`);
+    const root=$('#modalRoot'),boxes=$$('.bk-row input:not(:disabled)',root),button=$('#bkConfirm');
+    const chosen=()=>boxes.filter(b=>b.checked).map(b=>b.value);
+    const sync=()=>{const n=chosen().length;$('#bkCount').textContent=`${n} of ${boxes.length} selected`;button.disabled=!n;button.textContent=action(n,n===boxes.length);for(const box of boxes){const tag=$('[data-bk-tag]',box.closest('.bk-row'));if(tag){tag.textContent=box.checked?'Replace':'Keep mine';tag.classList.toggle('replace',box.checked);}}};
+    boxes.forEach(b=>b.onchange=sync);
+    $('[data-bk-all]',root).onclick=()=>{boxes.forEach(b=>b.checked=true);sync();};
+    $('[data-bk-none]',root).onclick=()=>{boxes.forEach(b=>b.checked=false);sync();};
+    $$('[data-close-modal]',root).forEach(b=>b.onclick=closeModal);
+    button.onclick=async()=>{const ids=chosen(),all=ids.length===boxes.length;button.disabled=true;button.textContent='Working…';await onConfirm(ids,all);};
+    sync();
+  }
+  function backupResult(ok,title,message,groups=[]){
+    showModal(`<div class="modal bk-modal" role="alertdialog" aria-modal="true"><div class="modal-head"><h2><span class="bk-mark ${ok?'ok':'bad'}">${ok?'✓':'!'}</span>${esc(title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p class="bk-intro">${esc(message)}</p>${groups.filter(g=>g[1].length).map(([name,list])=>`<h4 class="bk-group">${esc(name)}</h4><ul class="bk-result">${list.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')}</div><div class="modal-foot"><button class="button button-primary" data-close-modal>Done</button></div></div>`);
+    $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
+  }
+  function exportData(){
+    const source=captureWorkspace();
+    sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:runExport});
+  }
+  async function runExport(ids,all){
     try{
-      const snapshot=captureWorkspace(),records=cloudUser?[]:await allLocalBlobs();
-      const ids=new Set(records.map(r=>r.id));
+      const full=captureWorkspace(),snapshot=all?full:pickSections(full,ids);
+      let records=cloudUser?[]:await allLocalBlobs();
+      if(!all)records=selectRecords(full,records,ids);
+      const have=new Set(records.map(r=>r.id));
       const required=(snapshot.files||[]).filter(f=>f.isUpload&&!f.url).map(f=>f.id);
       if(snapshot.settings?.appearance?.hasImage||snapshot.settings?.appearance?.bg==='image')required.push('app-bg');
       // v8: the exam timetable PDF and a custom alarm sound must be inside the backup too
       if(snapshot.examTimetable?.fileId)required.push(snapshot.examTimetable.fileId);
       (snapshot.assignments||[]).forEach(a=>(a.attachments||[]).forEach(f=>required.push(f.id)));
       if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
-      for(const id of required){if(ids.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create a complete backup: missing file ${(snapshot.files.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});ids.add(id);}
-      const blob=await createBackup(snapshot,records),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unidesk-complete-${todayISO()}.unidesk`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);notifyActivity('backups','Backup exported','Includes all uploaded files and images',{key:'backup-export'});
-    }catch(error){toast(error.message||'Could not create complete backup','error');}finally{if(button){button.disabled=false;button.textContent='↓ Export data backup';}}
+      for(const id of required){if(have.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create the backup: missing file ${(snapshot.files?.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});have.add(id);}
+      const options=all?{}:{sections:ids,moduleRefs:(full.modules||[]).map(m=>({id:m.id,code:m.code}))};
+      const blob=await createBackup(snapshot,records,options),url=URL.createObjectURL(blob),a=document.createElement('a'),name=`unidesk-${all?'complete':'partial'}-${todayISO()}.unidesk`;
+      a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+      notifyActivity('backups','Backup exported',all?'Includes all uploaded files and images':`${ids.length} selected sections`,{key:'backup-export'});
+      backupResult(true,'Backup ready',`${name} holds ${records.length} file${records.length===1?'':'s'}. If a save window opens, choose where to keep it.`,[['Included',sectionLabels(ids)],['Left out',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))]]);
+    }catch(error){backupResult(false,'Backup not created',error.message||'Could not create the backup.');}
   }
   async function importData(e){
     const file=e.target.files?.[0];e.target.value='';if(!file)return;
     try{
-      let incoming,records=null;
-      if(file.name.toLowerCase().endsWith('.json'))incoming=JSON.parse(await file.text());else{const backup=await readBackup(await file.arrayBuffer());incoming=backup.state;records=backup.records;}
-      if(!incoming||!Array.isArray(incoming.modules)||!Array.isArray(incoming.assignments))throw new Error('This file does not look like a UniDesk backup.');
-      showModal(`<div class="modal"><div class="modal-head"><h2>Replace workspace data?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p>This replaces your current workspace, settings, images and attachments. Export your current backup first.</p>${records===null?'<p>This older JSON backup does not include uploaded file contents or background images.</p>':''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="confirmImport">Replace data</button></div></div>`);
-      $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
-      $('#confirmImport').onclick=async()=>{
-        const button=$('#confirmImport');button.disabled=true;button.textContent='Restoring…';
-        try{
-          const merged={...initialState(),...incoming,files:incoming.files||[],profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
-          if(records!==null){
-            if(!cloudUser)await replaceLocalBackup(merged,records);
-            else{const originals=[];try{for(const record of records){originals.push({id:record.id,blob:await getBlob(record.id)});await putBlob(record.id,record.blob);}}catch(error){for(const original of originals){try{if(original.blob)await putBlob(original.id,original.blob);else await deleteBlob(original.id);}catch{}}throw error;}}
-          }
-          state=merged;restoreWorkspaceView();save();closeModal();applyAppearance();applySidebar();await loadBgImage();render();if(records===null)toast('Older data backup imported; original attachments must be supplied separately');else notifyActivity('backups','Backup restored','Files and images included',{key:'backup-restore'});
-        }catch(error){toast(error.message||'Could not restore backup','error');button.disabled=false;button.textContent='Replace data';}
-      };
-    }catch(error){toast(error.message||'Could not import backup','error');}
+      let backup;
+      if(file.name.toLowerCase().endsWith('.json')){const state=JSON.parse(await file.text());validateState(state);backup={state,records:null,sections:null,moduleRefs:[]};}
+      else backup=await readBackup(await file.arrayBuffer());
+      const available=availableSections(backup.state,backup.sections);
+      const complete=!backup.sections&&available.length===SECTION_IDS.length;
+      sectionPicker({title:'Restore backup',intro:`Ticked sections are replaced by the backup. Unticked sections are not touched.${backup.records===null?' This older JSON backup has no uploaded files or background image.':''}`,source:backup.state,available,tags:true,action:(n,all)=>all&&complete?'Restore everything':`Restore ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runRestore(backup,ids,all&&complete)});
+    }catch(error){backupResult(false,'Cannot open this backup',`${error.message||'The file could not be read.'} Your workspace was not changed.`);}
+  }
+  // Cloud mode has no transaction, so remember the originals and put them back on failure.
+  async function writeCloudBlobs(records){
+    const originals=[];
+    try{for(const record of records){originals.push({id:record.id,blob:await getBlob(record.id)});await putBlob(record.id,record.blob);}}
+    catch(error){for(const original of originals){try{if(original.blob)await putBlob(original.id,original.blob);else await deleteBlob(original.id);}catch{}}throw error;}
+  }
+  async function runRestore(backup,ids,everything){
+    const {state:incoming,records}=backup;
+    try{
+      let merged,unlinked=0;
+      if(everything){
+        merged={...initialState(),...incoming,files:incoming.files||[],profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
+        if(records!==null){if(!cloudUser)await replaceLocalBackup(merged,records);else await writeCloudBlobs(records);}
+      }else{
+        const result=mergeSections(captureWorkspace(),incoming,ids,{snapshot:records!==null,moduleRefs:backup.moduleRefs,defaults:initialState()});
+        merged=result.state;unlinked=result.unlinked;
+        const picked=records===null?[]:selectRecords(incoming,records,ids);
+        if(!cloudUser){if(records!==null)await replaceLocalBackup(merged,picked,result.deleteIds.filter(id=>!picked.some(r=>r.id===id)));else localStorage.setItem(STORAGE_KEY,JSON.stringify(merged));}
+        else await writeCloudBlobs(picked);
+      }
+      state=merged;
+      if(everything)restoreWorkspaceView();
+      if(ids.includes('planner')){Object.assign(timer,state.timerSettings||{},{running:false,deadline:0,lastTick:0,sessionId:null});timer.remaining=timer.focus*60;}
+      if(ids.includes('exams'))syncTimetableExams();
+      save();applyAppearance();applySidebar();await loadBgImage();render();
+      notifyActivity('backups','Backup restored',everything?'Files and images included':`${ids.length} selected sections`,{key:'backup-restore'});
+      const notes=[];
+      if(records===null)notes.push('Attachments from this older backup must be added again.');
+      if(unlinked)notes.push(`${unlinked} item${unlinked===1?' points':'s point'} to a module you do not have. Restore Modules from the same backup to reconnect.`);
+      backupResult(true,'Restore complete',everything?'Your workspace now matches the backup.':'Only the sections you ticked were changed.',[['Restored',sectionLabels(ids)],['Left untouched',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))],['Please note',notes]]);
+    }catch(error){backupResult(false,'Restore failed',`${error.message||'Could not restore the backup.'} Your original workspace was kept.`);}
   }
 
   // Header interactions
@@ -600,8 +652,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
     }else{
       const arch=state.modules.filter(m=>m.archived);
-      body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a complete backup of your workspace, settings, profile photo, background image and uploaded files.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
-      <section class="st-card"><h3>Restore a backup</h3><p>Restore a complete UniDesk backup, including images and file contents. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
+      body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a full backup (default), or choose only the sections you want to include.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
+      <section class="st-card"><h3>Restore a backup</h3><p>Restore everything, or pick what to replace and keep the rest. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
       <section class="st-card"><h3>Archived modules</h3><p>Restore a module to bring it back into the academic year and semester navigation.</p>${arch.length?arch.map(m=>`<div class="list-row"><div class="list-main"><strong>${esc(m.name)}</strong><small>${yearPath(m.year,m.semester)}</small></div><button class="button button-quiet" data-unarchive-module="${m.id}">Restore</button></div>`).join(''):'<span class="form-help">No archived modules.</span>'}</section>
       <section class="st-card"><h3>Data &amp; privacy</h3><p>Guest work stays in this browser. Signed-in work and uploaded files are saved privately in Lovable Cloud.</p><div class="tag">LOCAL-FIRST MODE</div><p style="margin-top:16px">Sign in to save your workspace and resources privately in Lovable Cloud.</p><div class="tag">CLOUD SYNC AVAILABLE</div></section></div>`;
     }
