@@ -5,6 +5,7 @@ import { parseTimetableDocument } from './timetable-parser.js';                 
 import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, scheduleKey, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
 import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
 import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';          // per-reminder audio rules
+import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';                // personal notes
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -805,7 +806,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function notify(it,diff){
     const m=it.moduleId&&moduleById(it.moduleId),msg=diff<=0?`${it.title} has arrived`:`${it.title} — ${relText(diff)}`;
     toast(`🔔 ${msg}`);
-    if(getRem().desktop&&'Notification' in window&&Notification.permission==='granted'){try{new Notification(`UniDesk · ${CD_SRC[it.src].l}`,{body:`${msg}\n${m?m.name:'Common'}`,tag:it.key,icon:document.querySelector('link[rel=icon]')?.href});}catch(e){}}
+    if(getRem().desktop&&'Notification' in window&&Notification.permission==='granted'){try{new Notification(`UniDesk · ${CD_SRC[it.src].l}`,{body:`${msg}\n${m?m.name:'Common'}${noteSuffix(it.key)}`,tag:it.key,icon:document.querySelector('link[rel=icon]')?.href});}catch(e){}}
     updateBell();
   }
   function checkReminders(){
@@ -827,7 +828,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function updateBell(){const now=Date.now(),n=reminderList().filter(x=>x.t-now<864e5).length,dot=$('#notificationsBtn i');if(dot){dot.style.display=n?'':'none';}$('#notificationsBtn').title=n?`${n} reminder${n>1?'s':''} due soon`:'No urgent reminders';}
   function renderNotifPanel(){
     const now=Date.now(),list=reminderList(),canAsk='Notification' in window&&Notification.permission==='default'&&!getRem().desktop;
-    notifPanel.innerHTML=`<div class="np-head"><strong>Reminders</strong><button class="icon-btn" data-np-close aria-label="Close">${svgi('x',18)}</button></div><div class="np-list">${list.length?list.map(({it,t})=>`<button class="np-row ${t<now?'late':t-now<864e5?'soon':''}" data-np-go="${it.src}"><i style="background:${esc(it.color)}"></i><span class="np-txt"><strong>${esc(it.title)}</strong><small>${CD_SRC[it.src].l} · ${it.moduleId&&moduleById(it.moduleId)?esc(moduleName(it.moduleId)):'Common'}</small></span><span class="np-when">${t<now?(it.src==='assignment'?'Overdue':'Passed'):relText(t-now)}</span></button>`).join(''):'<p class="np-empty">You’re all caught up — nothing due in the next 7 days.</p>'}</div><div class="np-foot">${canAsk?'<button class="button button-secondary" data-np-enable>Turn on desktop alerts</button>':''}<button class="text-link" data-np-rem>Reminders ↗</button><button class="text-link" data-np-all>Countdowns ↗</button></div>`;
+    notifPanel.innerHTML=`<div class="np-head"><strong>Reminders</strong><button class="icon-btn" data-np-close aria-label="Close">${svgi('x',18)}</button></div><div class="np-list">${list.length?list.map(({it,t})=>`<div class="np-item"><button class="np-row ${t<now?'late':t-now<864e5?'soon':''}" data-np-go="${it.src}"><i style="background:${esc(it.color)}"></i><span class="np-txt"><strong>${esc(it.title)}</strong><small>${CD_SRC[it.src].l} · ${it.moduleId&&moduleById(it.moduleId)?esc(moduleName(it.moduleId)):'Common'}</small></span><span class="np-when">${t<now?(it.src==='assignment'?'Overdue':'Passed'):relText(t-now)}</span></button>${noteBlock(it.key,it.title)}</div>`).join(''):'<p class="np-empty">You’re all caught up — nothing due in the next 7 days.</p>'}</div><div class="np-foot">${canAsk?'<button class="button button-secondary" data-np-enable>Turn on desktop alerts</button>':''}<button class="text-link" data-np-rem>Reminders ↗</button><button class="text-link" data-np-all>Countdowns ↗</button></div>`;
   }
   function toggleNotif(force){const open=typeof force==='boolean'?force:notifPanel.hidden;if(open){renderNotifPanel();notifPanel.hidden=false;}else notifPanel.hidden=true;}
   notifPanel.addEventListener('click',e=>{
@@ -887,10 +888,34 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   let ttBusy = '';                        // message shown while a PDF is being analysed
   let ttError = '';                       // last import error (shown on the Timetable tab)
   let ttShowAll = false;                  // false = only subjects that match the student's modules; true = every subject in the PDF
+  let planAll = false;                    // true = list every upcoming exam reminder
   let ttQuery = '';                       // text typed in the search box of the Timetable tab
 
   /* ---------- tiny accessors with safe defaults ---------- */
   const ttEntries = () => state.examTimetable?.entries || [];
+  /* ---------- personal notes on notifications ---------- */
+  const noteBlock = (ref, label) => {
+    const text = getNote(state, ref), attrs = `type="button" data-note="${esc(ref)}" data-note-label="${esc(label)}"`;
+    return text ? `<button ${attrs} class="note-view" title="View or edit note">📝 <span>${esc(text)}</span></button>`
+      : `<button ${attrs} class="text-link note-add">＋ Add note</button>`;
+  };
+  /** Shown after a desktop notification's own text. */
+  const noteSuffix = (ref) => { const t = ref ? getNote(state, ref) : ''; return t ? `\n📝 ${t.length > 140 ? t.slice(0, 139) + '…' : t}` : ''; };
+  function openNote(ref, label) {
+    const text = getNote(state, ref);
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${text ? 'Note' : 'Add a note'}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div>
+      <form id="noteForm"><div class="modal-body"><div class="form-field full"><label for="noteText">${esc(label)}</label><textarea id="noteText" class="note-input" rows="8" maxlength="${MAX_NOTE}" placeholder="Write anything you want to remember…">${esc(text)}</textarea></div></div>
+      <div class="modal-foot">${text ? '<button type="button" class="button button-danger" id="noteClear" style="margin-right:auto">Clear note</button>' : ''}<button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    const finish = (value, message) => { setNote(state, ref, value); save(); closeModal(); render(); toast(message); };
+    if (text) $('#noteClear').onclick = () => finish('', 'Note cleared');
+    $('#noteForm').onsubmit = (e) => { e.preventDefault(); finish($('#noteText').value, 'Note saved'); };
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-note]'); if (!b) return;
+    e.stopPropagation(); notifPanel.hidden = true; openNote(b.dataset.note, b.dataset.noteLabel);
+  }, true);
+
   const getAlarmCfg = () => ({ sound: 'chime', volume: 0.8, customName: '', ...(state.settings.alarm || {}) });
   const getExamRem = () => { const raw = state.settings.examRem || {}; return { enabled: true, sound: true, ...raw, leads: { ...defaultExamLeads(), ...(raw.leads || {}) }, customLeads: normalizeCustomLeads(raw.customLeads) }; };
   /** Every automatic exam reminder for the current timetable and reminder settings. */
@@ -1120,8 +1145,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
      ===================================================================== */
 
   /** Keep a short history so the student can see what rang while they were away. */
-  function logAlert({ title, body, kind }) {
-    state.alertLog = [{ id: uid(), at: Date.now(), title, body, kind: kind || 'info' }, ...(state.alertLog || [])].slice(0, 50);
+  function logAlert({ title, body, kind, ref }) {
+    state.alertLog = [{ id: uid(), at: Date.now(), title, body, kind: kind || 'info', ref }, ...(state.alertLog || [])].slice(0, 50);
   }
 
   /** Windows / macOS notification (only if the student allowed desktop notifications). */
@@ -1138,11 +1163,11 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
    * Show one alert everywhere.
    * kind: 'alarm' (rings until dismissed) | 'exam' (one short sound) | 'info'
    */
-  async function fireAlert({ key, title, body, kind = 'info' }) {
-    logAlert({ title, body, kind });
+  async function fireAlert({ key, title, body, kind = 'info', ref }) {
+    logAlert({ title, body, kind, ref });
     save();
     toast(`🔔 ${title}`);
-    osNotify(title, body, key || title, kind === 'alarm');
+    osNotify(title, body + noteSuffix(ref), key || title, kind === 'alarm');
     if (kind === 'exam' && getExamRem().sound) playShort();
     updateBell();
     if (page === 'reminders' || page === 'exams') render();           // refresh "next up" texts
@@ -1158,7 +1183,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     document.body.append(el);
     const sound = startAlarmSound(alarm);
     el._stop = () => { sound.stop(); el.remove(); };
-    fireAlert({ key: `ring:${alarm.id}:${Date.now()}`, title: alarm.title, body: alarm.note || 'Your reminder is ringing', kind: 'alarm' });
+    fireAlert({ key: `ring:${alarm.id}:${Date.now()}`, title: alarm.title, body: 'Your reminder is ringing', kind: 'alarm', ref: (state.alarms || []).some((a) => a.id === alarm.id) ? `al:${alarm.id}` : undefined });
   }
   document.addEventListener('click', (e) => {
     const ring = e.target.closest('.alarm-ring'); if (!ring) return;
@@ -1453,7 +1478,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function alarmRow(a) {
     const next = nextAlarmAt(a);
     const nextText = !a.enabled ? 'Off' : next ? `Next: ${stamp(next)} (${relText(next - Date.now())})` : 'No upcoming ring';
-    return `<div class="al-row ${a.enabled ? '' : 'off'}"><div class="al-time">${clock12(a.time)}</div><div class="al-main"><strong>${esc(a.title)}</strong><small>${esc(describeRepeat(a))}${describeAudio(a.audio) ? ' · ' + esc(describeAudio(a.audio)) : ''}${a.note ? ' · ' + esc(a.note) : ''}</small><small class="al-next">${nextText}</small></div>
+    return `<div class="al-row ${a.enabled ? '' : 'off'}"><div class="al-time">${clock12(a.time)}</div><div class="al-main"><strong>${esc(a.title)}</strong><small>${esc(describeRepeat(a))}${describeAudio(a.audio) ? ' · ' + esc(describeAudio(a.audio)) : ''}</small><small class="al-next">${nextText}</small>${noteBlock(`al:${a.id}`, a.title)}</div>
       <input type="checkbox" class="switch" data-al-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="Turn ${esc(a.title)} on or off">
       <button class="icon-btn" data-al-edit="${a.id}" aria-label="Edit">${svgi('edit', 17)}</button><button class="icon-btn" data-al-del="${a.id}" aria-label="Delete">${svgi('trash', 17)}</button></div>`;
   }
@@ -1490,9 +1515,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
           <button class="icon-btn" data-exlead-edit="${esc(l.id)}" aria-label="Edit ${esc(describeLead(l))}">${svgi('edit', 17)}</button><button class="icon-btn" data-exlead-del="${esc(l.id)}" aria-label="Delete ${esc(describeLead(l))}">${svgi('trash', 17)}</button></div>`).join('') || '<p class="p-hint">No custom times yet.</p>'}</div>
         <div class="row-btns" style="margin-top:12px"><button class="button button-secondary" data-exlead-new ${ex.customLeads.length >= MAX_CUSTOM_LEADS ? 'disabled' : ''}>${svgi('plus', 16)} Add a time</button></div>
         <h4 class="st-sub">Coming up ${upcoming.length ? `<small>(${upcoming.length} scheduled)</small>` : ''}</h4>
-        ${enabledExams.length ? (ex.enabled ? `<div class="plan-list">${upcoming.slice(0, 12).map((p) => `<div class="plan-row"><span class="plan-when">${stamp(p.at)}</span><div><strong>${esc(p.title)}</strong><small>${esc(p.body)}</small></div></div>`).join('') || '<p class="p-hint">All reminders for your switched-on exams have already passed.</p>'}${upcoming.length > 12 ? `<p class="p-hint">+ ${upcoming.length - 12} more later</p>` : ''}</div>` : '<p class="p-hint">Automatic exam reminders are switched off.</p>') : `<p class="p-hint">No exam is switched on yet. <button class="text-link" data-goto-timetable>Open the exam timetable ↗</button></p>`}</section>
+        ${enabledExams.length ? (ex.enabled ? `<div class="plan-list">${upcoming.slice(0, planAll ? upcoming.length : 12).map((p) => `<div class="plan-row"><span class="plan-when">${stamp(p.at)}</span><div><strong>${esc(p.title)}</strong><small>${esc(p.body)}</small>${noteBlock(p.key, p.title)}</div></div>`).join('') || '<p class="p-hint">All reminders for your switched-on exams have already passed.</p>'}${upcoming.length > 12 ? `<button type="button" class="text-link" data-plan-all>${planAll ? 'Show fewer' : `Show ${upcoming.length - 12} more`}</button>` : ''}</div>` : '<p class="p-hint">Automatic exam reminders are switched off.</p>') : `<p class="p-hint">No exam is switched on yet. <button class="text-link" data-goto-timetable>Open the exam timetable ↗</button></p>`}</section>
       <section class="st-card wide"><div class="st-card-head"><h3>Recent alerts</h3>${(state.alertLog || []).length ? '<button class="button button-quiet" data-log-clear>Clear</button>' : ''}</div>
-        <div class="log-list">${(state.alertLog || []).slice(0, 12).map((a) => `<div class="log-row ${esc(a.kind)}"><span class="log-dot"></span><div><strong>${esc(a.title)}</strong><small>${esc(a.body || '')}</small></div><time>${stamp(a.at)}</time></div>`).join('') || '<p class="p-hint">Alerts that ring will be listed here.</p>'}</div></section>
+        <div class="log-list">${(state.alertLog || []).slice(0, 12).map((a) => `<div class="log-row ${esc(a.kind)}"><span class="log-dot"></span><div><strong>${esc(a.title)}</strong><small>${esc(a.body || '')}</small>${noteBlock(a.ref || `log:${a.id}`, a.title)}</div><time>${stamp(a.at)}</time></div>`).join('') || '<p class="p-hint">Alerts that ring will be listed here.</p>'}</div></section>
     </div></div>`;
   }
 
@@ -1546,7 +1571,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         <div class="form-field"><label>Repeat</label><div class="seg" role="group"><button type="button" data-al-mode="once" class="${mode === 'once' ? 'on' : ''}">Once</button><button type="button" data-al-mode="repeat" class="${mode === 'repeat' ? 'on' : ''}">Repeat</button></div></div>
         <div class="form-field full" data-al-once ${mode === 'repeat' ? 'hidden' : ''}><label>Date <small style="color:var(--dim)">(leave empty for the next time this clock time comes)</small></label><input type="date" name="date" value="${esc(v.date)}"></div>
         <div class="form-field full" data-al-days ${mode === 'once' ? 'hidden' : ''}><label>On these days</label><div class="wd-row">${WEEKDAYS.map(([n, l]) => `<label class="wd"><input type="checkbox" name="wd" value="${n}" ${v.repeat.includes(Number(n)) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
-        <div class="form-field full"><label>Note (optional)</label><input name="note" value="${esc(v.note || '')}" placeholder="Shown when the reminder rings"></div><div class="form-field full ae" id="alarmAudio"></div></div></div>
+        <div class="form-field full"><label>Note (optional)</label><textarea name="note" rows="3" maxlength="${MAX_NOTE}" placeholder="Shown when the reminder rings">${esc(v.note || '')}</textarea></div><div class="form-field full ae" id="alarmAudio"></div></div></div>
         <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">${a ? 'Save' : 'Create reminder'}</button></div></form></div>`);
     $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
     let chosen = mode;
@@ -1598,6 +1623,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if ((el = c('[data-exlead-edit]'))) { openLeadForm(el.dataset.exleadEdit); return; }
     if ((el = c('[data-exlead-del]'))) { const R = getExamRem(); updateExamRem({ customLeads: R.customLeads.filter((l) => l.id !== el.dataset.exleadDel) }); toast('Reminder time deleted'); return; }
     if (c('[data-goto-timetable]')) { examTab = 'Timetable'; setPage('exams'); return; }
+    if (c('[data-plan-all]')) { planAll = !planAll; render(); return; }
     if (c('[data-log-clear]')) { state.alertLog = []; save(); render(); return; }
   });
   $('#pageContent').addEventListener('change', (e) => {
@@ -1643,7 +1669,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if (R.enabled) {
       const { show, skip } = dueReminders(examPlanNow(R), fired, now);
       for (const item of [...skip, ...show]) { fired[item.key] = now; dirty = true; }   // remember every one: never ring twice
-      for (const item of show) fireAlert({ key: item.key, title: item.title, body: item.body, kind: 'exam' });
+      for (const item of show) fireAlert({ key: item.key, title: item.title, body: item.body, kind: 'exam', ref: item.key });
     }
 
     if (dirty) {

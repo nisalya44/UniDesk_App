@@ -1128,3 +1128,16 @@ body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-st
 .ae-card label{font-size:14px;font-weight:600;color:var(--soft)}
 .ae-card select,.ae-card input:not([type=range]){height:42px;padding:0 12px;border-radius:11px;border:1px solid var(--line-strong);background:var(--surface);color:var(--bright);min-width:0;width:100%}
 .ae-card .ae-slide .ae-time{width:88px}
+
+/* Personal notes on notifications */
+.note-view{display:flex;gap:7px;align-items:flex-start;width:100%;margin-top:8px;padding:8px 11px;text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--soft);font-size:13.5px;line-height:1.5;cursor:pointer}
+.note-view:hover{border-color:var(--accent)}
+.note-view>span{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.note-add{align-self:flex-start;margin-top:6px;font-size:13px}
+.plan-row>div{flex:1;min-width:0}
+.log-row strong,.plan-row strong{overflow-wrap:anywhere}
+.np-item{display:grid}
+.np-item>.note-view{margin:2px 0 6px}
+.np-item>.note-add{justify-self:start;margin:0 0 6px 24px}
+.note-input{width:100%;min-height:160px;resize:vertical;line-height:1.55}
+.alarm-card p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto}
