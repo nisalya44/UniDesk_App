@@ -197,7 +197,7 @@ button {
   height: 30px;
 }
 .hero-fx {
-  display: none;
+  color: var(--accent-ink);
 }
 .ring {
   border-color: var(--accent);

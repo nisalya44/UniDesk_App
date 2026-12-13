@@ -1,4 +1,5 @@
 import { createBackup, readBackup, validateState } from './backup.js';
+import { mountHeroFx } from './hero-fx.js';
 import { SECTIONS, SECTION_IDS, pickSections, selectRecords, countItems, availableSections, mergeSections } from './backup-sections.js';
 import * as auto from './auto-backup.js';
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
@@ -826,23 +827,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     }
     // particle constellation reacting to the pointer
     const canvas=$('#heroFx');
-    if(canvas&&!reduce&&getPf().particles){
-      const host=canvas.parentElement,ctx=canvas.getContext('2d');let w=0,h=0,parts=[],raf,visible=true;const mouse={x:-999,y:-999};
-      const resize=()=>{const dpr=Math.min(1.25,window.devicePixelRatio||1);w=host.clientWidth;h=host.clientHeight;canvas.width=w*dpr;canvas.height=h*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);const n=Math.min(44,Math.max(18,Math.round(w*h/16000)));parts=Array.from({length:n},()=>({x:Math.random()*w,y:Math.random()*h,vx:(Math.random()-.5)*.4,vy:(Math.random()-.5)*.4,r:Math.random()*1.7+.7}));};
-      let last=0;
-      const draw=now=>{raf=requestAnimationFrame(draw);if(!visible||document.hidden||now-last<33)return;last=now;ctx.clearRect(0,0,w,h);
-        for(const p of parts){p.x+=p.vx*2;p.y+=p.vy*2;if(p.x<0||p.x>w)p.vx*=-1;if(p.y<0||p.y>h)p.vy*=-1;const dx=mouse.x-p.x,dy=mouse.y-p.y;if(dx*dx+dy*dy<25600){p.x+=dx*.007;p.y+=dy*.007;}}
-        ctx.fillStyle='rgba(176,194,255,.85)';ctx.beginPath();
-        for(const a of parts){ctx.moveTo(a.x+a.r,a.y);ctx.arc(a.x,a.y,a.r,0,6.283);}
-        ctx.fill();ctx.lineWidth=1;
-        for(let i=0;i<parts.length;i++){const a=parts[i];
-          for(let j=i+1;j<parts.length;j++){const b=parts[j],dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy;if(d2<13225){const k=1-Math.sqrt(d2)/115;ctx.strokeStyle=`rgba(150,172,255,${(k*.34).toFixed(2)})`;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}}
-          const mx=a.x-mouse.x,my=a.y-mouse.y,m2=mx*mx+my*my;if(m2<22500){ctx.strokeStyle=`rgba(120,235,225,${((1-Math.sqrt(m2)/150)*.6).toFixed(2)})`;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(mouse.x,mouse.y);ctx.stroke();}}};
-      const onMove=e=>{const r=host.getBoundingClientRect();mouse.x=e.clientX-r.left;mouse.y=e.clientY-r.top;},onLeave=()=>{mouse.x=mouse.y=-999;};
-      const ro=new ResizeObserver(resize),io=new IntersectionObserver(en=>{visible=en[0].isIntersecting;});
-      ro.observe(host);io.observe(host);resize();host.addEventListener('pointermove',onMove);host.addEventListener('pointerleave',onLeave);raf=requestAnimationFrame(draw);
-      cleanups.push(()=>{cancelAnimationFrame(raf);ro.disconnect();io.disconnect();host.removeEventListener('pointermove',onMove);host.removeEventListener('pointerleave',onLeave);});
-    }
+    if(canvas&&!reduce&&getPf().particles)cleanups.push(mountHeroFx(canvas));
     return ()=>cleanups.forEach(f=>f());
   }
   function enhancePage(){
