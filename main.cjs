@@ -25,7 +25,7 @@ const server = http.createServer((req, res) => {
 });
 
 function createWindow() {
-  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
   win.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== ORIGIN) { event.preventDefault(); if (/^https?:/.test(url)) void shell.openExternal(url); }
   });
