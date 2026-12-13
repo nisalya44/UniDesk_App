@@ -13,7 +13,7 @@ import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';       
 import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';
 import { NOTIF_SOUNDS, NOTIF_MAX_SECONDS, NOTIF_PLAY_CAP_MS, normalizeNotifSound, shouldPlayNotifSound, validateNotifFile } from './notif-sound-rules.js'; // notification sound (separate from alarms)
 import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDeduper } from './activity-rules.js'; // app activity notifications                // personal notes
-import { MAX_TAGS, classifyFile, parseOnlineUrl, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, defaultLinkTitle, mediaBlobIds, thumbBlobId, totalLocalBytes, PROVIDER_LABEL, SUPPORTED_LINKS_HINT, THUMB_MAX, THUMB_QUALITY, VIDEO_THUMB_TIMEOUT_MS } from './media-rules.js'; // Media Library
+import { MAX_TAGS, classifyFile, parseOnlineUrl, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, defaultLinkTitle, mediaBlobIds, thumbBlobId, totalLocalBytes, PROVIDER_LABEL, SUPPORTED_LINKS_HINT, THUMB_MAX, THUMB_QUALITY, VIDEO_THUMB_TIMEOUT_MS, markLargeForBackup, BACKUP_MEDIA_MAX } from './media-rules.js'; // Media Library
 import { UNDO_BULK_LIMIT, UNDO_GESTURE_MS, snapshotOf, diffSnapshots, applyChanges, labelFor, createUndoManager, shortcutAction, isEditableTarget } from './undo-rules.js'; // Undo / Redo
 import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
@@ -365,6 +365,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       const full=captureWorkspace(),snapshot=all?full:pickSections(full,ids);
       let records=cloudUser?[]:await allLocalBlobs();
       if(!all)records=selectRecords(full,records,ids);
+      // Very large media stays on this PC only: the backup is zipped in memory and would not cope.
+      const bigMedia=markLargeForBackup(snapshot.media||[]);if(Array.isArray(snapshot.media))snapshot.media=bigMedia.list;
+      const bigIds=new Set(bigMedia.skipped.map(m=>m.id));records=records.filter(r=>!bigIds.has(r.id));
       const have=new Set(records.map(r=>r.id));
       const optional=[];
       const required=(snapshot.files||[]).filter(f=>f.isUpload&&!f.url).map(f=>f.id);
@@ -372,21 +375,21 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       // v8: the exam timetable PDF and a custom alarm sound must be inside the backup too
       if(snapshot.examTimetable?.fileId)required.push(snapshot.examTimetable.fileId);
       (snapshot.assignments||[]).forEach(a=>(a.attachments||[]).forEach(f=>required.push(f.id)));
-      (snapshot.media||[]).filter(m=>m.source==='local').forEach(m=>{required.push(m.id);if(m.hasThumb&&!have.has(thumbBlobId(m.id))){optional.push(thumbBlobId(m.id));}});
+      (snapshot.media||[]).filter(m=>m.source==='local').forEach(m=>{if(!m.outsideBackup)required.push(m.id);if(m.hasThumb&&!have.has(thumbBlobId(m.id)))optional.push(thumbBlobId(m.id));});
       if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
       for(const id of optional){if(have.has(id))continue;const blob=await getBlob(id);if(blob){records.push({id,blob});have.add(id);}}
       for(const id of required){if(have.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create the backup: missing file ${(snapshot.files?.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});have.add(id);}
       const options=all?{}:{sections:ids,moduleRefs:(full.modules||[]).map(m=>({id:m.id,code:m.code}))};
-      return {blob:await createBackup(snapshot,records,options),records};
+      return {blob:await createBackup(snapshot,records,options),records,skipped:bigMedia.skipped};
   }
   async function runExport(ids,all,deliver){
     try{
-      const {blob,records}=await buildBackup(ids,all),stamp=deliver?`-${Date.now()}`:'';
-      if(deliver){const cloudName=`unidesk-${all?'complete':'partial'}-${todayISO()}${stamp}.unidesk`;await deliver(cloudName,new Uint8Array(await blob.arrayBuffer()));backupResult(true,'Saved to Google Drive',`${cloudName} was uploaded.`,[['Included',sectionLabels(ids)]]);return;}
+      const {blob,records,skipped}=await buildBackup(ids,all),stamp=deliver?`-${Date.now()}`:'',leftOut=skipped.length?[[`Large media kept on this PC only (over ${formatSize(BACKUP_MEDIA_MAX)} each)`,skipped.map(m=>m.title)]]:[];
+      if(deliver){const cloudName=`unidesk-${all?'complete':'partial'}-${todayISO()}${stamp}.unidesk`;await deliver(cloudName,new Uint8Array(await blob.arrayBuffer()));backupResult(true,'Saved to Google Drive',`${cloudName} was uploaded.`,[['Included',sectionLabels(ids)],...leftOut]);return;}
       const url=URL.createObjectURL(blob),a=document.createElement('a'),name=`unidesk-${all?'complete':'partial'}-${todayISO()}.unidesk`;
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
       notifyActivity('backups','Backup exported',all?'Includes all uploaded files and images':`${ids.length} selected sections`,{key:'backup-export'});
-      backupResult(true,'Backup ready',`${name} holds ${records.length} file${records.length===1?'':'s'}. If a save window opens, choose where to keep it.`,[['Included',sectionLabels(ids)],['Left out',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))]]);
+      backupResult(true,'Backup ready',`${name} holds ${records.length} file${records.length===1?'':'s'}. If a save window opens, choose where to keep it.`,[['Included',sectionLabels(ids)],['Left out',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))],...leftOut]);
     }catch(error){backupResult(false,'Backup not created',error.message||'Could not create the backup.');}
   }
   async function importData(e){
@@ -1725,7 +1728,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function mediaAddModal() {
     const preset = mediaFilter.moduleId !== 'all' && mediaFilter.moduleId !== 'common' ? mediaFilter.moduleId : '';
     showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Add media</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="mediaAddForm"><div class="modal-body"><div class="form-grid">
-      <div class="form-field full"><label>Videos or pictures *</label><input type="file" name="files" multiple accept="image/*,video/*" required><small class="p-hint">Videos up to 500 MB, pictures up to 50 MB. They stay on this computer, not in your saved data.</small></div>
+      <div class="form-field full"><label>Videos or pictures *</label><input type="file" name="files" multiple accept="image/*,video/*" required><small class="p-hint">Any size. Files stay on this computer, not in your saved data. Files over ${esc(formatSize(BACKUP_MEDIA_MAX))} are left out of backups.</small></div>
       <div class="form-field"><label>Module</label><select name="moduleId">${mediaModuleOptions(preset)}</select></div>
       <div class="form-field"><label>Tags</label><input name="tags" placeholder="lecture, exam prep" maxlength="200"></div>
       <div class="form-field full"><label>Title <small>(one file only; otherwise the file name is used)</small></label><input name="title" maxlength="120"></div>
@@ -1836,7 +1839,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if (m.source === 'local') {
       try {
         const blob = await getBlob(m.id);
-        if (!blob) { toast('This file is not available on this computer any more.', 'error'); return; }
+        if (!blob) { toast(m.outsideBackup ? 'This large file was not included in the backup. Add it again from your PC.' : 'This file is not available on this computer any more.', 'error'); return; }
         src = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: m.mime })); revoke = src;
       } catch (e) { toast('Could not open this file.', 'error'); return; }
     }

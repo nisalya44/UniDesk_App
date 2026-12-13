@@ -16,8 +16,9 @@
  *   <id>-thumb  a small JPEG thumbnail (a few KB)
  */
 
-export const MEDIA_IMAGE_MAX = 50 * 1024 * 1024;          // 50 MB
-export const MEDIA_VIDEO_MAX = 500 * 1024 * 1024;         // 500 MB (backups are zipped in memory)
+// No size limit for adding media: files are stored by reference in the browser's file storage.
+// Backups are zipped in memory, so files bigger than this stay on this computer only (see markLargeForBackup).
+export const BACKUP_MEDIA_MAX = 250 * 1024 * 1024;        // 250 MB per file
 export const THUMB_MAX = 360;                             // longest side of a thumbnail, px
 export const THUMB_QUALITY = 0.82;
 export const VIDEO_THUMB_TIMEOUT_MS = 8000;
@@ -62,8 +63,6 @@ export function classifyFile({ name = '', type = '', size = 0 } = {}) {
   if (!kind) return { ok: false, error: `${name || 'This file'} is not a picture or a video.` };
   if (mime === 'image/svg+xml' || ext === 'svg') return { ok: false, error: `${name} is an SVG drawing, which is not supported here.` };
   if (!(size > 0)) return { ok: false, error: `${name} is empty.` };
-  const max = kind === 'image' ? MEDIA_IMAGE_MAX : MEDIA_VIDEO_MAX;
-  if (size > max) return { ok: false, error: `${name} is ${formatSize(size)}. The limit is ${formatSize(max)} for ${kind === 'image' ? 'pictures' : 'videos'}.` };
   return { ok: true, type: kind };
 }
 
@@ -232,3 +231,18 @@ export const totalLocalBytes = list => (Array.isArray(list) ? list : []).reduce(
 
 /** Items linked to a module that is being deleted go back to the common library. */
 export const unlinkModule = (list, moduleId) => (Array.isArray(list) ? list : []).map(m => (m.moduleId === moduleId ? { ...m, moduleId: '' } : m));
+
+/**
+ * For a backup: local files above BACKUP_MEDIA_MAX are not packed into the zip.
+ * Their items stay in the backup (title, caption, tags, thumbnail) with `outsideBackup: true`.
+ * Returns { list, skipped }; the input list is not changed.
+ */
+export function markLargeForBackup(list, max = BACKUP_MEDIA_MAX) {
+  const skipped = [];
+  const out = (Array.isArray(list) ? list : []).map(m => {
+    if (m.source === 'local' && Number(m.size) > max) { skipped.push(m); return { ...m, outsideBackup: true }; }
+    if (m.outsideBackup) { const { outsideBackup, ...rest } = m; return rest; }
+    return m;
+  });
+  return { list: out, skipped };
+}

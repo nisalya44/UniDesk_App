@@ -64,7 +64,7 @@ export async function readBackup(buffer) {
     if (file.isUpload && !file.url && !seen.has(file.id)) throw new Error(`Missing attachment: ${file.name || file.id}`);
   }
   for (const m of state.media || []) {
-    if (m.source === 'local' && !seen.has(m.id)) throw new Error(`Missing media file: ${m.title || m.id}`);
+    if (m.source === 'local' && !m.outsideBackup && !seen.has(m.id)) throw new Error(`Missing media file: ${m.title || m.id}`);
   }
   for (const a of state.assignments || []) {
     for (const f of a.attachments || []) {

@@ -1,7 +1,7 @@
 // Media Library: file checks, safe link parsing, tags, search/filter, items and backup / undo hooks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyFile, parseOnlineUrl, isPublicHost, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, mediaBlobIds, thumbBlobId, unlinkModule, totalLocalBytes, MEDIA_IMAGE_MAX, MEDIA_VIDEO_MAX, MAX_TAGS } from '../public/unidesk/media-rules.js';
+import { classifyFile, parseOnlineUrl, isPublicHost, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, mediaBlobIds, thumbBlobId, unlinkModule, totalLocalBytes, MAX_TAGS, markLargeForBackup, BACKUP_MEDIA_MAX } from '../public/unidesk/media-rules.js';
 import { blobOwners, SECTIONS } from '../public/unidesk/backup-sections.js';
 import { snapshotOf, diffSnapshots, applyChanges, labelFor } from '../public/unidesk/undo-rules.js';
 import { ACTIVITY_SECTIONS } from '../public/unidesk/activity-rules.js';
@@ -15,11 +15,23 @@ test('pictures and videos are accepted, other files and SVG are not', () => {
   assert.equal(classifyFile({ name: 'empty.jpg', type: 'image/jpeg', size: 0 }).ok, false);
 });
 
-test('size limits differ for pictures and videos', () => {
-  assert.equal(classifyFile({ name: 'a.jpg', type: 'image/jpeg', size: MEDIA_IMAGE_MAX + 1 }).ok, false);
-  assert.equal(classifyFile({ name: 'a.jpg', type: 'image/jpeg', size: MEDIA_IMAGE_MAX }).ok, true);
-  assert.equal(classifyFile({ name: 'a.mp4', type: 'video/mp4', size: MEDIA_IMAGE_MAX + 1 }).ok, true);
-  assert.equal(classifyFile({ name: 'a.mp4', type: 'video/mp4', size: MEDIA_VIDEO_MAX + 1 }).ok, false);
+test('there is no size limit for adding pictures or videos', () => {
+  assert.deepEqual(classifyFile({ name: 'movie.mp4', type: 'video/mp4', size: 8 * 1024 ** 3 }), { ok: true, type: 'video' });
+  assert.deepEqual(classifyFile({ name: 'huge.png', type: 'image/png', size: 900 * 1024 * 1024 }), { ok: true, type: 'image' });
+});
+
+test('very large local files stay out of backups but their items are kept', () => {
+  const small = { id: 's', source: 'local', size: 1000, title: 'Small' };
+  const big = { id: 'b', source: 'local', size: BACKUP_MEDIA_MAX + 1, title: 'Movie', hasThumb: true };
+  const link = { id: 'l', source: 'online', title: 'Link' };
+  const { list, skipped } = markLargeForBackup([small, big, link]);
+  assert.deepEqual(skipped.map(m => m.id), ['b']);
+  assert.equal(list.find(m => m.id === 'b').outsideBackup, true);
+  assert.equal(list.find(m => m.id === 's').outsideBackup, undefined);
+  assert.equal(big.outsideBackup, undefined);                           // input untouched
+  assert.equal(markLargeForBackup([{ ...big, size: 10, outsideBackup: true }]).list[0].outsideBackup, undefined);   // flag clears when it fits
+  assert.deepEqual(markLargeForBackup(undefined), { list: [], skipped: [] });
+  assert.equal(markLargeForBackup([{ id: 'x', source: 'local', size: BACKUP_MEDIA_MAX }]).skipped.length, 0);
 });
 
 test('YouTube links in every common shape become one clean address with a thumbnail', () => {
