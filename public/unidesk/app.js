@@ -13,6 +13,7 @@ import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';       
 import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';
 import { NOTIF_SOUNDS, NOTIF_MAX_SECONDS, NOTIF_PLAY_CAP_MS, normalizeNotifSound, shouldPlayNotifSound, validateNotifFile } from './notif-sound-rules.js'; // notification sound (separate from alarms)
 import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDeduper } from './activity-rules.js'; // app activity notifications                // personal notes
+import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -68,9 +69,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function setPage(next){freshNav=true;page=next;currentModuleId=null;render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
   function navigateModule(id){freshNav=true;currentModuleId=id;moduleTab='Overview';page='module';render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
   function navigateSemester(year,semester){page=`semester-${year}-${semester}`;currentModuleId=null;render();closeSidebar();}
-  function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders'})[page]||'Overview';}
+  function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders',history:'History'})[page]||'Overview';}
   function renderTree(){const root=$('#academicTree');root.innerHTML=years.map((year,i)=>{const y=i+1,mods=activeModules().filter(m=>m.year===y),isOpen=openedYears.has(String(y));return `<div class="year-node"><button class="year-toggle ${isOpen?'open':''}" data-year-toggle="${y}" data-tip="${year} · ${mods.length} module${mods.length===1?'':'s'}"><span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span><span class="year-dot" style="--year-color:${yearColors[i]}"></span><span>${year}</span><span class="year-count">${mods.length}</span></button><div class="semester-list ${isOpen?'open':''}">${[1,2].map(s=>{const key=`${y}-${s}`,sm=mods.filter(m=>m.semester===s),semOpen=openedSemesters.has(key);return `<div><button class="semester-toggle" data-sem-toggle="${key}"><span>◦</span> Semester ${s}<span class="year-count">${sm.length}</span><span class="sem-arrow">${semOpen?'⌄':'›'}</span></button><div class="module-links ${semOpen?'open':''}">${sm.map(m=>`<button class="module-link ${page==='module'&&currentModuleId===m.id?'active':''}" data-open-module="${m.id}" title="${esc(m.name)}">${esc(m.name)}<span class="module-mini-code">${esc(m.code||'MODULE CODE NEEDED')}</span></button>`).join('')||`<button class="module-link" data-add-module="${y}-${s}">＋ Add module</button>`}</div></div>`}).join('')}</div></div>`}).join('');}
-  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();mountCardAudio();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
+  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();mountCardAudio();break;case'history':root.innerHTML=renderHistory();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
   function renderHeading(eyebrow,title,subtitle,actions=''){return `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;}
   function moduleCard(m,full=false){const tint=`${m.color}22`;return `<article class="${full?'module-list-card':'module-card'}" data-open-module="${m.id}" tabindex="0" role="button" style="--module-color:${m.color};--module-tint:${tint}"><div class="module-card-top"><span class="module-symbol">${iconSvg(m.icon)}</span><span class="more-dot">↗</span></div><h3>${esc(m.name)}</h3><p>${esc(m.code||'Module code not added')}</p>${full?`<div class="module-tags"><span class="tag">${yearPath(m.year,m.semester)}</span><span class="tag">Personal workspace</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-module="${m.id}" onclick="event.stopPropagation()">Edit details</button></div>`:`<div class="module-card-foot"><span>Year ${m.year} · Sem ${m.semester}</span><span>Open ↗</span></div>`}</article>`;}
   function emptyState(title,copy,button=''){return `<div class="empty-state"><div class="empty-symbol">✧</div><strong>${title}</strong><p>${copy}</p>${button}</div>`;}
@@ -1513,11 +1514,12 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
    * @returns {boolean} true if something was shown
    */
   function notifyActivity(section, title, body = '', opts = {}) {
+    const key = opts.key || `${section}|${title}|${body}`;
+    if (!opts.force && !actDedupe.allow(key)) return false;
+    if (!opts.test) logHistory(section, title, body);     // History is kept even when pop-ups are switched off
     const cfg = getActivityCfg();
     const ch = opts.test ? { inApp: cfg.inApp, desktop: cfg.desktop } : activityChannels(state.settings.activity, section);
     if (!ch.inApp && !ch.desktop) return false;
-    const key = opts.key || `${section}|${title}|${body}`;
-    if (!opts.force && !actDedupe.allow(key)) return false;
     if (ch.inApp) toast(body ? `${title} · ${body}` : title);
     if (ch.desktop) activityOsNotify(title, body, key);
     playNotifSound('activity');                            // only if 'also for app activity' is switched on
@@ -1525,6 +1527,75 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
 
   function updateActivity(patch) { state.settings.activity = { ...getActivityCfg(), ...patch }; save(); render(); }
+
+  /* =====================================================================
+     HISTORY PAGE
+     A log of meaningful actions, fed only by notifyActivity() - so autosaves,
+     timers and sliders never appear. Stores the action, the item's title,
+     the section and the time (never notes, file contents or tokens).
+     state.history is newest first and capped (see history-rules.js).
+     ===================================================================== */
+  let histQuery = '', histSection = 'all', histSaveTimer = 0;
+
+  function logHistory(section, action, item) {
+    const entry = makeEntry({ section, action, item });
+    if (!entry) return;
+    state.history = addEntry(Array.isArray(state.history) ? state.history : [], entry);
+    clearTimeout(histSaveTimer);
+    histSaveTimer = setTimeout(save, 800);               // one quiet save, not one per click
+    if (page === 'history') histRefresh();
+  }
+
+  const histTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  function histView() {
+    const all = normalizeHistory(state.history);
+    return { all, matches: filterHistory(all, { query: histQuery, section: histSection }) };
+  }
+
+  function histListHtml(view = histView()) {
+    const { all, matches } = view;
+    if (!all.length) return `<div class="hist-empty"><strong>Nothing here yet</strong><p>When you add, edit, delete, export or restore something, it will be listed here.</p></div>`;
+    if (!matches.length) return `<div class="hist-empty"><strong>No matches</strong><p>Try a different word or choose “All sections”.</p></div>`;
+    const shown = matches.slice(0, HISTORY_RENDER_MAX);
+    const rows = groupByDay(shown).map((g) => `<div class="hist-day">${esc(g.label)}</div>${g.items.map((e) => `<div class="hist-row"><span class="hist-chip" data-sec="${esc(e.section)}">${esc(sectionLabel(e.section))}</span><div class="hist-main"><strong>${esc(e.action)}</strong>${e.item ? `<small>${esc(e.item)}</small>` : ''}</div><time datetime="${new Date(e.at).toISOString()}">${esc(histTime(e.at))}</time><button class="icon-btn hist-del" data-hist-del="${esc(e.id)}" title="Delete this entry" aria-label="Delete this history entry">×</button></div>`).join('')}`).join('');
+    return rows + (matches.length > shown.length ? `<p class="p-hint hist-more">Showing the newest ${shown.length} of ${matches.length}. Search or filter to narrow it down.</p>` : '');
+  }
+
+  // Only the list is redrawn, so the search box keeps its cursor.
+  function histRefresh() {
+    const box = $('#histList'); if (!box) return;
+    const view = histView();
+    box.innerHTML = histListHtml(view);
+    const count = $('#histCount'); if (count) count.textContent = view.all.length ? `${view.matches.length} of ${view.all.length}` : '';
+    const clear = $('[data-hist-clear]'); if (clear) clear.disabled = !view.all.length;
+  }
+
+  function renderHistory() {
+    const view = histView();
+    const actions = `<button class="button button-secondary" data-hist-clear ${view.all.length ? '' : 'disabled'}>Clear all</button>`;
+    return `${renderHeading('YOUR ACTIVITY LOG', 'History', 'What you added, changed, removed, exported or restored. Autosaves, timers and file contents are never recorded.', actions)}
+      <section class="panel hist-panel"><div class="hist-toolbar"><input class="filter-input hist-search" type="search" data-hist-search placeholder="Search actions or items…" value="${esc(histQuery)}" aria-label="Search history"><select class="select-small hist-select" data-hist-section aria-label="Filter by section"><option value="all">All sections</option>${ACTIVITY_SECTIONS.map((s) => `<option value="${s.key}" ${histSection === s.key ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select><span class="hist-count" id="histCount">${view.all.length ? `${view.matches.length} of ${view.all.length}` : ''}</span></div>
+      <div class="hist-list" id="histList">${histListHtml(view)}</div></section>`;
+  }
+
+  $('#pageContent').addEventListener('input', (e) => {
+    if (!e.target.matches('[data-hist-search]')) return;
+    histQuery = e.target.value; histRefresh();
+  });
+  $('#pageContent').addEventListener('change', (e) => {
+    if (!e.target.matches('[data-hist-section]')) return;
+    histSection = e.target.value; histRefresh();
+  });
+  $('#pageContent').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-hist-del]');
+    if (del) { state.history = removeEntry(normalizeHistory(state.history), del.dataset.histDel); save(); histRefresh(); toast('History entry deleted'); return; }
+    if (e.target.closest('[data-hist-clear]')) {
+      showModal(`<div class="modal"><div class="modal-head"><h2>Clear all history?</h2><button class="icon-btn" data-close-modal>×</button></div><div class="modal-body"><p style="color:var(--bright)">This removes every entry from the History list. Your assignments, notes and other data are not touched.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="histClearYes">Clear history</button></div></div>`);
+      $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+      $('#histClearYes').onclick = () => { state.history = []; clearTimeout(histSaveTimer); save(); closeModal(); render(); toast('History cleared'); };
+    }
+  });
   async function requestActivityDesktop() {
     if (!('Notification' in window)) { toast('Desktop notifications are not supported here.', 'error'); return false; }
     let p = Notification.permission; if (p === 'default') p = await Notification.requestPermission();
