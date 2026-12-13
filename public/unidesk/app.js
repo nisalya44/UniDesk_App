@@ -2,7 +2,7 @@ import { createBackup, readBackup } from './backup.js';
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
 import { readPdfDocument } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
-import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
+import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, scheduleKey, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
 import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
 import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';          // per-reminder audio rules
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
@@ -814,9 +814,10 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     cdItems().forEach(it=>{
       if(it.src==='exam'&&state.exams.some(x=>x.id===it.id&&x.source==='timetable'))return; // v8: handled by exam-rules reminders
       const t=cdTarget(it).getTime();if(t<now-3600000)return;
-      if(!s.remSeen[it.key]){s.remSeen[it.key]=1;leads.forEach(([k,ms])=>{if(t-ms<=now)s.remFired[it.key+'|'+k]=1;});dirty=true;return;}
-      const due=leads.filter(([k,ms])=>t-ms<=now&&!s.remFired[it.key+'|'+k]);
-      if(due.length){due.forEach(([k])=>{s.remFired[it.key+'|'+k]=1;});notify(it,t-now);dirty=true;}
+      const id=scheduleKey(it); // editing the date or time starts a fresh schedule
+      if(!s.remSeen[id]){s.remSeen[id]=1;leads.forEach(([k,ms])=>{if(t-ms<=now)s.remFired[id+'|'+k]=1;});dirty=true;return;}
+      const due=leads.filter(([k,ms])=>t-ms<=now&&!s.remFired[id+'|'+k]);
+      if(due.length){due.forEach(([k])=>{s.remFired[id+'|'+k]=1;});notify(it,t-now);dirty=true;}
     });
     if(dirty)save();
   }

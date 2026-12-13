@@ -249,7 +249,8 @@ function buildReminder(lead, entry, next) {
  * @returns {Array<{key:string, at:number, kind:string, entryId:string, title:string, body:string, graceMs?:number}>} sorted by time
  *
  * `key` is unique and stable ("ex:<entryId>:<lead>", or "ex:<entryId>:c<minutes>" for a custom lead) -
- * the app stores fired keys so a reminder never rings twice, even after restoring a backup.
+ * the app stores when each key fired, so a reminder never rings twice for the same time, even after
+ * restoring a backup. Editing the exam moves `at`, which makes the reminder due again (see isHandled).
  * A custom reminder is left out when a reminder for the same exam already rings at the same moment.
  */
 export function examReminderPlan(entries, leads = defaultExamLeads(), customLeads = []) {
@@ -298,6 +299,15 @@ const BUILTIN_GRACE_MS = { w1: 6 * 3600000, d3: 6 * 3600000, d1: 6 * 3600000, h3
 export const reminderGraceMs = (item) => item.graceMs ?? BUILTIN_GRACE_MS[item.kind] ?? 3600000;
 
 /**
+ * Has this reminder already been dealt with AT ITS CURRENT TIME? `fired[key]` is when it last rang.
+ * A record from before the reminder time belongs to the old schedule of an edited exam, so it is ignored.
+ */
+export const isHandled = (item, fired) => fired[item.key] >= item.at;
+
+/** Saved-state key for countdown-style reminders: a new date or time is a new schedule. */
+export const scheduleKey = (item) => `${item.key}@${item.date}T${item.time || ''}`;
+
+/**
  * Which reminders in the plan have come due and not been handled yet?
  * `show` = ring now; `skip` = too late to be useful, just remember them so they never ring later.
  * @param {Record<string,number>} fired  keys already handled
@@ -305,7 +315,7 @@ export const reminderGraceMs = (item) => item.graceMs ?? BUILTIN_GRACE_MS[item.k
 export function dueReminders(plan, fired, now = Date.now()) {
   const show = [], skip = [];
   for (const item of plan) {
-    if (fired[item.key] || item.at > now) continue;
+    if (item.at > now || isHandled(item, fired)) continue;
     (now - item.at <= reminderGraceMs(item) ? show : skip).push(item);
   }
   return { show, skip };
@@ -318,6 +328,6 @@ export function dueReminders(plan, fired, now = Date.now()) {
  */
 export function settlePastReminders(plan, fired, now = Date.now()) {
   let added = 0;
-  for (const item of plan) if (item.at <= now && !fired[item.key]) { fired[item.key] = now; added++; }
+  for (const item of plan) if (item.at <= now && !isHandled(item, fired)) { fired[item.key] = now; added++; }
   return added;
 }

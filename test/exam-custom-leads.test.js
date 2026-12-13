@@ -246,9 +246,9 @@ test('adding a lead whose time has just passed does not ring; later ones still d
 test('settlePastReminders only adds missing keys and is safe to repeat', () => {
   const plan = examReminderPlan([exam()], undefined, [lead(2, 'day')]);
   const now = local('2026-12-19', '12:00');
-  const fired = { 'ex:e1:w1': 123 };
+  const fired = { 'ex:e1:w1': local('2026-12-13', '09:00') };
   const first = settlePastReminders(plan, fired, now);
   assert.ok(first > 0);
-  assert.equal(fired['ex:e1:w1'], 123);                                  // untouched
+  assert.equal(fired['ex:e1:w1'], local('2026-12-13', '09:00'));                                  // untouched
   assert.equal(settlePastReminders(plan, fired, now), 0);
 });
