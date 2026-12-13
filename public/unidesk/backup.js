@@ -41,6 +41,11 @@ export async function readBackup(buffer) {
   for (const file of state.files || []) {
     if (file.isUpload && !file.url && !seen.has(file.id)) throw new Error(`Missing attachment: ${file.name || file.id}`);
   }
+  for (const a of state.assignments || []) {
+    for (const f of a.attachments || []) {
+      if (!seen.has(f.id)) throw new Error(`Missing assignment attachment: ${f.name || f.id}`);
+    }
+  }
   if (state.settings?.appearance?.bg === 'image' && !seen.has('app-bg')) throw new Error('The background image is missing from this backup.');
   // v8: the exam timetable PDF and a custom alarm sound travel inside the backup as normal files.
   if (state.examTimetable?.fileId && !seen.has(state.examTimetable.fileId)) throw new Error('The exam timetable PDF is missing from this backup.');

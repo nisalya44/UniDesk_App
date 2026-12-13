@@ -1,0 +1,55 @@
+const { app, BrowserWindow, dialog, shell, session } = require('electron');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// This origin and userData name must remain stable across installers and updates.
+const PORT = 27843;
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const ROOT = path.join(__dirname, 'public');
+const ICON = path.join(ROOT, 'favicon.png');
+app.setAppUserModelId('UniDesk');
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ico': 'image/x-icon', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const server = http.createServer((req, res) => {
+  const site = req.headers['sec-fetch-site'];
+  if (req.headers.host !== `127.0.0.1:${PORT}` || (site && site !== 'same-origin' && site !== 'none')) return res.writeHead(403).end();
+  let pathname;
+  try { pathname = decodeURIComponent(new URL(req.url, ORIGIN).pathname); } catch { return res.writeHead(400).end(); }
+  const file = path.resolve(ROOT, pathname === '/' ? 'desktop.html' : `.${pathname}`);
+  if (!file.startsWith(ROOT + path.sep)) return res.writeHead(403).end();
+  fs.stat(file, (error, stat) => {
+    if (error || !stat.isFile()) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    fs.createReadStream(file).pipe(res);
+  });
+});
+
+function createWindow() {
+  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (new URL(url).origin !== ORIGIN) { event.preventDefault(); if (/^https?:/.test(url)) void shell.openExternal(url); }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(`blob:${ORIGIN}/`) || url.startsWith(`${ORIGIN}/`)) return { action: 'allow', overrideBrowserWindowOptions: { icon: ICON, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } } };
+    if (/^https?:/.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.loadURL(ORIGIN);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { const win = BrowserWindow.getAllWindows()[0]; if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('window-all-closed', () => app.quit());
+  app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      // Windows toast notifications need the same identity on the Start shortcut.
+      for (const shortcut of [path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'UniDesk', 'UniDesk.lnk'), path.join(app.getPath('desktop'), 'UniDesk.lnk')]) {
+        if (fs.existsSync(shortcut)) shell.writeShortcutLink(shortcut, 'update', { appUserModelId: 'UniDesk', icon: process.execPath, iconIndex: 0 });
+      }
+    }
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications'));
+    server.once('error', () => { dialog.showErrorBox('UniDesk', 'UniDesk could not start because its local port is already in use. Close other running copies and try again.'); app.quit(); });
+    server.listen(PORT, '127.0.0.1', createWindow);
+  });
+}
