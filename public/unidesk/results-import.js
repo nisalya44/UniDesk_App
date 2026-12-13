@@ -1,0 +1,220 @@
+/**
+ * results-import.js
+ * ---------------------------------------------------------------------------
+ * Turns CSV / Excel (.xlsx) / PDF text into REVIEW ROWS. Nothing here saves anything:
+ * the review screen shows the rows, the user corrects them, and only then results-db.addResults runs.
+ *
+ * - Student matching is ID-first (results-db.matchStudent). A name-only match is never trusted silently.
+ * - A grade is only taken from a grade column / grade token. Marks are kept as information; they are not
+ *   turned into a grade here (the handbook marks table is only an examiner guideline).
+ * - Everything runs on this computer. Images need OCR, which is not part of this build (see README of the feature).
+ */
+import { normalizeGrade, moduleKey, parseModuleCode, suggestGradeForMarks } from './gpa-rules.js';
+import { matchStudent, studentKey, cleanStudentId, validateResult } from './results-db.js';
+
+// ---------------------------------------------------------------- CSV / table helpers
+
+export function parseCsv(text) {
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
+  const first = src.split(/\r?\n/, 1)[0] || '';
+  const delim = [',', ';', '\t'].map((d) => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"' && src[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') quoted = false; else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === delim) { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && src[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
+}
+
+const HEADERS = {
+  id: /^(student\s*(id|no|number)|reg(istration)?\s*(no|number|id)?|index\s*(no|number)?|id|s\.?\s*no)$/i,
+  name: /^(student\s*)?(full\s*)?name$/i,
+  moduleCode: /^(module\s*)?(code|course\s*code)$/i,
+  moduleName: /^(module|course)(\s*name|\s*title)?$/i,
+  grade: /^(final\s*)?grade$/i,
+  marks: /^(final\s*|total\s*)?(marks?|score|percentage|%)$/i,
+  ca: /^(ca|continuous\s*assessment)(\s*marks?)?$/i,
+  esa: /^(esa|end[-\s]*semester(\s*assessment)?)(\s*marks?)?$/i,
+  credits: /^credits?$/i,
+};
+
+/** Find which column holds what, from the header row. */
+export function detectColumns(header) {
+  const map = {};
+  header.forEach((h, i) => {
+    const t = String(h ?? '').trim();
+    for (const [field, re] of Object.entries(HEADERS)) if (map[field] === undefined && re.test(t)) map[field] = i;
+  });
+  return map;
+}
+
+/** Roster rows (id + name) from a table whose first row is a header. */
+export function rosterFromTable(rows) {
+  if (!rows.length) return { rows: [], problems: ['The file is empty.'] };
+  const cols = detectColumns(rows[0]);
+  if (cols.id === undefined || cols.name === undefined) return { rows: [], problems: ['Could not find a "Student ID" column and a "Name" column in the first row.'] };
+  const out = [], problems = [];
+  rows.slice(1).forEach((r, i) => {
+    const id = cleanStudentId(r[cols.id]), name = String(r[cols.name] ?? '').trim();
+    if (!id && !name) return;
+    if (!id || !name) problems.push(`Row ${i + 2}: ${!id ? 'student ID' : 'name'} is missing.`);
+    else out.push({ id, name });
+  });
+  return { rows: out, problems };
+}
+
+/** Result rows from a table with a header row. Columns can be in any order. */
+export function resultsFromTable(rows, ctx = {}) {
+  if (!rows.length) return { rows: [], problems: ['The file is empty.'] };
+  const cols = detectColumns(rows[0]);
+  if (cols.id === undefined && cols.name === undefined) return { rows: [], problems: ['Could not find a Student ID or Name column.'] };
+  if (cols.grade === undefined) return { rows: [], problems: ['Could not find a Grade column. A grade is required for every result.'] };
+  const out = rows.slice(1).map((r, i) => ({
+    line: i + 2,
+    sourceText: r.join(' | '),
+    studentId: cols.id !== undefined ? cleanStudentId(r[cols.id]) : '',
+    studentName: cols.name !== undefined ? String(r[cols.name] ?? '').trim() : '',
+    moduleCode: cols.moduleCode !== undefined ? String(r[cols.moduleCode] ?? '').trim() : ctx.moduleCode || '',
+    grade: String(r[cols.grade] ?? '').trim(),
+    marks: cols.marks !== undefined ? String(r[cols.marks] ?? '').trim() : '',
+    ca: cols.ca !== undefined ? String(r[cols.ca] ?? '').trim() : '',
+    esa: cols.esa !== undefined ? String(r[cols.esa] ?? '').trim() : '',
+    confidence: 1,
+  })).filter((r) => r.studentId || r.studentName || r.grade);
+  return { rows: out, problems: [] };
+}
+
+// ---------------------------------------------------------------- xlsx (a zip of XML files)
+
+/** Read the first worksheet of an .xlsx into rows of strings. `unzipSync` and `strFromU8` come from the bundled fflate. */
+export function readXlsx(bytes, { unzipSync, strFromU8 }) {
+  const files = unzipSync(bytes);
+  const text = (name) => (files[name] ? strFromU8(files[name]) : '');
+  const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const shared = [...text('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => decode([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
+  const sheetName = Object.keys(files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort()[0];
+  if (!sheetName) throw new Error('No worksheet found in this Excel file.');
+  const col = (ref) => ref.replace(/\d+/g, '').split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+  const rows = [];
+  for (const rm of text(sheetName).matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    const row = [];
+    for (const cm of rm[1].matchAll(/<c ([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const ref = /r="([A-Z]+\d+)"/.exec(cm[1]);
+      const type = /t="(\w+)"/.exec(cm[1]);
+      const inner = cm[2] || '';
+      let v = '';
+      if (type && type[1] === 's') v = shared[Number(/<v>(\d+)<\/v>/.exec(inner)?.[1])] ?? '';
+      else if (type && type[1] === 'inlineStr') v = decode([...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
+      else v = decode(/<v>([\s\S]*?)<\/v>/.exec(inner)?.[1] ?? '');
+      row[ref ? col(ref[1]) : row.length] = v;
+    }
+    rows.push(Array.from(row, (c) => c ?? ''));
+  }
+  return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
+}
+
+// ---------------------------------------------------------------- PDF text lines
+
+const GRADE_TOKEN = /(?<![A-Za-z0-9.])(A\+|A-|A|B\+|B-|B|C\+|C-|C|D|E|N|W)(?![A-Za-z0-9+\-])/g;
+const MODULE_CODE = /\b([A-Za-z]{3})\s?(\d{4})\b/g;
+
+/**
+ * Read result rows out of lines of text (PDF text or OCR text).
+ * The roster drives the search: a line is a result row when it contains a roster student ID (or, failing that, a roster name).
+ * Module code lines ("ISC 1013 Mathematics ...") set the module for the rows below them.
+ */
+export function resultsFromLines(lines, roster, ctx = {}) {
+  const students = roster.map((s) => ({ ...s, _k: studentKey(s.id), _n: s.name.toLowerCase().replace(/\s+/g, ' ') }));
+  let currentModule = ctx.moduleCode || '';
+  const out = [];
+  lines.forEach((raw, i) => {
+    let line = String(raw).replace(/\s+/g, ' ').trim();
+    if (!line) return;
+    const compact = studentKey(line);
+    const byId = students.filter((s) => s._k && compact.includes(s._k));
+    const lower = line.toLowerCase();
+    const byName = byId.length ? [] : students.filter((s) => s._n.length > 5 && lower.includes(s._n));
+    const found = byId.length === 1 ? byId[0] : byName.length === 1 ? byName[0] : null;
+    if (!found) {
+      const code = [...line.matchAll(MODULE_CODE)].map((m) => parseModuleCode(m[0]))?.find(Boolean);
+      if (code) currentModule = code.code; // a heading line such as "ISC 1013 Mathematics 01"
+      return;
+    }
+    // Remove what we already identified so initials in names are not mistaken for grades.
+    let rest = line;
+    rest = rest.replace(new RegExp(found.id.split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'i'), ' ');
+    rest = rest.replace(new RegExp(found.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'i'), ' ');
+    const flags = [];
+    let moduleCode = currentModule;
+    const codes = [...rest.matchAll(MODULE_CODE)].map((m) => parseModuleCode(m[0])).filter(Boolean);
+    if (codes.length) { moduleCode = codes[0].code; rest = rest.replace(MODULE_CODE, ' '); }
+    const grades = [...rest.matchAll(GRADE_TOKEN)].map((m) => m[1]);
+    const nums = [...rest.matchAll(/(?<![\w.])(\d{1,3}(?:\.\d+)?)(?![\w.])/g)].map((m) => Number(m[1])).filter((n) => n >= 0 && n <= 100);
+    let grade = '';
+    if (grades.length === 1) grade = grades[0];
+    else if (grades.length > 1) { grade = grades[grades.length - 1]; flags.push('Several grade-like tokens on this line. Check the grade.'); }
+    else flags.push('No grade found on this line.');
+    let marks = '';
+    if (nums.length === 1) marks = String(nums[0]);
+    else if (nums.length > 1) flags.push('Several numbers on this line. Marks left blank: type the right one if you need it.');
+    if (!moduleCode) flags.push('No module code found. Choose the module.');
+    out.push({
+      line: i + 1, sourceText: line, studentId: found.id, studentName: found.name, moduleCode, grade, marks, ca: '', esa: '',
+      confidence: (byId.length === 1 ? 0.9 : 0.55) - 0.15 * flags.length, flags, matchedBy: byId.length === 1 ? 'id' : 'name',
+    });
+  });
+  return { rows: out, problems: out.length ? [] : ['No lines contained a student from the class list.'] };
+}
+
+// ---------------------------------------------------------------- review screen model
+
+/**
+ * Check every extracted row against the database and say what the user must look at.
+ * status: ok | check (uncertain) | unmatched | missing | duplicate | invalid
+ */
+export function buildReview(db, classId, extracted, { moduleCode = '' } = {}) {
+  const seen = new Map();
+  return extracted.map((x, index) => {
+    const row = { ...x, index, moduleCode: x.moduleCode || moduleCode };
+    const flags = [...(x.flags || [])];
+    const match = matchStudent(db, classId, { id: x.studentId, name: x.studentName });
+    row.match = match;
+    row.matchedStudentId = match.student ? match.student.id : '';
+    let status = 'ok';
+    if (match.type === 'none') { status = 'unmatched'; flags.push('Student is not on the class list.'); }
+    else if (match.type === 'name') { status = 'check'; flags.push(match.note); }
+    if (x.confidence !== undefined && x.confidence < 0.6 && status === 'ok') { status = 'check'; flags.push('Low confidence extraction.'); }
+    if (!row.moduleCode || !row.grade) status = status === 'unmatched' ? status : 'missing';
+    const g = normalizeGrade(row.grade);
+    if (row.grade && !g) { status = 'invalid'; flags.push(`"${row.grade}" is not a handbook grade.`); }
+    if (g && row.marks !== '') {
+      const guide = suggestGradeForMarks(row.marks);
+      if (guide && guide !== g) flags.push(`Marks ${row.marks} suggest ${guide} by the examiner guideline; the grade ${g} was kept. Check if unsure.`);
+    }
+    if (match.student && row.moduleCode) {
+      const key = `${studentKey(match.student.id)}|${moduleKey(row.moduleCode)}`;
+      if (seen.has(key)) { status = 'duplicate'; flags.push(`Same student and module also appear on line ${seen.get(key)}.`); } else seen.set(key, x.line ?? index + 1);
+      const errors = validateResult(db, { classId, studentId: match.student.id, moduleCode: row.moduleCode, grade: row.grade, marks: row.marks, ca: row.ca, esa: row.esa, date: row.date || '', attempt: row.attempt || 1, examType: row.examType });
+      if (errors.some((e) => e.code === 'duplicate')) { status = 'duplicate'; flags.push('A result for this student and module is already saved.'); }
+      else if (errors.some((e) => e.code === 'unknown-module')) { status = 'invalid'; flags.push(`Module ${row.moduleCode} is not set up for this class.`); }
+    }
+    row.flags = flags;
+    row.status = status;
+    return row;
+  });
+}
+
+/** Only rows the user has confirmed, with a matched student and no blocking status, become results. */
+export function confirmedRows(review, confirmedIndexes) {
+  const ok = new Set(confirmedIndexes);
+  return review.filter((r) => ok.has(r.index) && r.matchedStudentId && r.moduleCode && r.grade && !['unmatched', 'invalid', 'duplicate', 'missing'].includes(r.status)).map((r) => ({
+    studentId: r.matchedStudentId, moduleCode: r.moduleCode, grade: r.grade, marks: r.marks, ca: r.ca, esa: r.esa, date: r.date || '', examType: r.examType, attempt: r.attempt || 1,
+  }));
+}

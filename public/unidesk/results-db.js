@@ -1,0 +1,354 @@
+/**
+ * results-db.js
+ * ---------------------------------------------------------------------------
+ * The academic results database as plain data + pure functions.
+ * Every function takes a db and returns a NEW db (or an error list) - nothing is changed in place,
+ * so a failed bulk import leaves the stored data untouched (that is the "transaction").
+ *
+ * Tables (arrays/objects in one JSON document, all scoped by classId so several degrees/batches can coexist):
+ *   classes     degree program + batch + year/semester structure
+ *   students    unique student id (primary matching key), name, classId
+ *   modules     code, name, credits, gpa flag, year, semester
+ *   results     one row per student x module x attempt x exam type, with an edit history
+ *   audit       every add / edit / delete / import
+ *   snapshots   ranking history
+ *   imports     imported documents (metadata only; original files are stored in IndexedDB, never in Git)
+ *
+ * No student or result data is ever hard-coded here.
+ */
+import { POLICY, normalizeGrade, moduleKey, creditsFromCode, calculateSgpa, calculateCgpa } from './gpa-rules.js';
+import { indexResults, rankModule, rankSemester, makeSnapshot, snapshotChanged, withMovement } from './ranking-rules.js';
+
+export const DB_VERSION = 1;
+export const EXAM_TYPES = Object.freeze(['End-Semester (ESA)', 'Continuous Assessment (CA)', 'Repeat / Supplementary', 'Other']);
+
+export function emptyDb() {
+  return { version: DB_VERSION, seq: 0, activeClassId: null, selfStudentId: null, classes: [], students: [], modules: [], results: [], audit: [], snapshots: [], imports: [], settings: { tieRule: POLICY.unspecified.tieRule.value, repeatGradeCap: POLICY.unspecified.repeatGradeCap.value, repeatAttemptRule: POLICY.unspecified.repeatAttemptRule.value } };
+}
+
+/** Student ids are matched ignoring case, spaces and punctuation: "ict/21/001" = "ICT 21 001". */
+export function studentKey(id) { return String(id ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+export function cleanStudentId(id) { return String(id ?? '').trim().replace(/\s+/g, ' ').toUpperCase(); }
+const nameKey = (n) => String(n ?? '').toLowerCase().replace(/[^a-z\u0d80-\u0dff\u0b80-\u0bff ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+function clone(db) { return structuredClone(db); }
+function nextId(db, prefix) { db.seq += 1; return `${prefix}${db.seq}`; }
+function log(db, action, entity, entityId, before, after, note = '', at = new Date().toISOString()) {
+  db.audit.push({ id: nextId(db, 'a'), at, action, entity, entityId, before: before ?? null, after: after ?? null, note });
+}
+const err = (field, message, code = 'invalid') => ({ field, message, code });
+
+// ---------------------------------------------------------------- classes
+
+export function addClass(db, { program, batch, university = '', faculty = '' }, at) {
+  const d = clone(db);
+  const name = String(program || '').trim(), b = String(batch || '').trim();
+  if (!name || !b) return { ok: false, errors: [err('class', 'Degree program and batch are required.', 'required')] };
+  if (d.classes.some((c) => c.program.toLowerCase() === name.toLowerCase() && c.batch.toLowerCase() === b.toLowerCase())) return { ok: false, errors: [err('class', 'This degree program and batch already exists.', 'duplicate')] };
+  const cls = { id: nextId(d, 'c'), program: name, batch: b, university, faculty };
+  d.classes.push(cls);
+  d.activeClassId ||= cls.id;
+  log(d, 'add', 'class', cls.id, null, cls, '', at);
+  return { ok: true, db: d, id: cls.id };
+}
+
+// ---------------------------------------------------------------- students
+
+export function addStudent(db, { classId, id, name }, at) {
+  const d = clone(db);
+  const sid = cleanStudentId(id), nm = String(name ?? '').trim();
+  const errors = [];
+  if (!d.classes.some((c) => c.id === classId)) errors.push(err('classId', 'Choose a class first.', 'required'));
+  if (!sid) errors.push(err('id', 'Student ID is required.', 'required'));
+  if (!nm) errors.push(err('name', 'Student name is required.', 'required'));
+  if (sid && d.students.some((s) => s.classId === classId && studentKey(s.id) === studentKey(sid) && !s.removed)) errors.push(err('id', `Student ID ${sid} already exists in this class.`, 'duplicate'));
+  if (errors.length) return { ok: false, errors };
+  const stu = { id: sid, name: nm, classId, removed: false };
+  d.students.push(stu);
+  log(d, 'add', 'student', sid, null, stu, '', at);
+  return { ok: true, db: d };
+}
+
+export function updateStudent(db, classId, id, changes, at) {
+  const d = clone(db);
+  const s = d.students.find((x) => x.classId === classId && studentKey(x.id) === studentKey(id) && !x.removed);
+  if (!s) return { ok: false, errors: [err('id', 'Student not found.', 'not-found')] };
+  const before = { ...s };
+  const newId = changes.id !== undefined ? cleanStudentId(changes.id) : s.id;
+  if (!newId) return { ok: false, errors: [err('id', 'Student ID is required.', 'required')] };
+  if (studentKey(newId) !== studentKey(s.id) && d.students.some((x) => x !== s && x.classId === classId && studentKey(x.id) === studentKey(newId) && !x.removed)) return { ok: false, errors: [err('id', `Student ID ${newId} already exists.`, 'duplicate')] };
+  if (changes.name !== undefined) { const n = String(changes.name).trim(); if (!n) return { ok: false, errors: [err('name', 'Student name is required.', 'required')] }; s.name = n; }
+  if (newId !== s.id) {
+    // keep results attached when the id is corrected
+    d.results.forEach((r) => { if (r.classId === classId && studentKey(r.studentId) === studentKey(s.id)) r.studentId = newId; });
+    if (d.selfStudentId && studentKey(d.selfStudentId) === studentKey(s.id)) d.selfStudentId = newId;
+    s.id = newId;
+  }
+  log(d, 'edit', 'student', s.id, before, { ...s }, '', at);
+  return { ok: true, db: d };
+}
+
+/** Removing keeps the student's results in the database (marked removed) so nothing is lost; rankings skip removed students. */
+export function removeStudent(db, classId, id, at) {
+  const d = clone(db);
+  const s = d.students.find((x) => x.classId === classId && studentKey(x.id) === studentKey(id) && !x.removed);
+  if (!s) return { ok: false, errors: [err('id', 'Student not found.', 'not-found')] };
+  s.removed = true;
+  if (d.selfStudentId && studentKey(d.selfStudentId) === studentKey(s.id)) d.selfStudentId = null;
+  log(d, 'remove', 'student', s.id, { ...s, removed: false }, { ...s }, '', at);
+  return { ok: true, db: d };
+}
+
+export function setSelf(db, classId, id, at) {
+  const s = db.students.find((x) => x.classId === classId && studentKey(x.id) === studentKey(id) && !x.removed);
+  if (!s) return { ok: false, errors: [err('id', 'Student not found.', 'not-found')] };
+  const d = clone(db);
+  const before = d.selfStudentId;
+  d.selfStudentId = s.id;
+  log(d, 'set-self', 'student', s.id, before, s.id, '', at);
+  return { ok: true, db: d };
+}
+
+/** Add many students at once. Students whose ID already exists are skipped and reported (nothing is overwritten). */
+export function importStudents(db, classId, rows, at) {
+  let d = clone(db);
+  const added = [], skipped = [], invalid = [];
+  for (const r of rows) {
+    const res = addStudent(d, { classId, id: r.id, name: r.name }, at);
+    if (res.ok) { d = res.db; added.push(cleanStudentId(r.id)); }
+    else if (res.errors.some((e) => e.code === 'duplicate')) skipped.push(cleanStudentId(r.id));
+    else invalid.push({ row: r, errors: res.errors });
+  }
+  return { ok: true, db: d, added, skipped, invalid };
+}
+
+export function classStudents(db, classId) { return db.students.filter((s) => s.classId === classId && !s.removed); }
+
+// ---------------------------------------------------------------- modules
+
+export function upsertModule(db, { classId, code, name, credits, gpa = true, year, semester, exempt = false }, at) {
+  const d = clone(db);
+  const key = moduleKey(code);
+  const errors = [];
+  if (!key) errors.push(err('code', 'Module code is required.', 'required'));
+  if (!d.classes.some((c) => c.id === classId)) errors.push(err('classId', 'Choose a class first.', 'required'));
+  const fromCode = creditsFromCode(code);
+  const cr = credits === '' || credits === null || credits === undefined ? fromCode : Number(credits);
+  if (cr === null || !Number.isFinite(cr) || cr <= 0) errors.push(err('credits', 'Credits are required (the last digit of a code like ISC 1013 gives 3).', 'required'));
+  if (!(Number(year) >= 1 && Number(year) <= 8)) errors.push(err('year', 'Academic year is required.', 'required'));
+  if (![1, 2].includes(Number(semester))) errors.push(err('semester', 'Semester must be 1 or 2.', 'required'));
+  if (errors.length) return { ok: false, errors };
+  const row = { classId, code: String(code).trim().toUpperCase(), name: String(name || '').trim(), credits: cr, gpa: gpa !== false, exempt: !!exempt, year: Number(year), semester: Number(semester) };
+  const i = d.modules.findIndex((m) => m.classId === classId && moduleKey(m.code) === key);
+  if (i >= 0) { log(d, 'edit', 'module', row.code, d.modules[i], row, '', at); d.modules[i] = row; }
+  else { d.modules.push(row); log(d, 'add', 'module', row.code, null, row, '', at); }
+  return { ok: true, db: d };
+}
+
+export function classModules(db, classId, year, semester) {
+  return db.modules.filter((m) => m.classId === classId && (year === undefined || m.year === year) && (semester === undefined || m.semester === semester));
+}
+
+// ---------------------------------------------------------------- results
+
+const hasNum = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v));
+export function resultKey(r) { return [r.classId, studentKey(r.studentId), moduleKey(r.moduleCode), Number(r.attempt) || 1, String(r.examType || EXAM_TYPES[0]).toLowerCase()].join('|'); }
+
+/** Validate one result row against the db. Returns a list of problems (empty = fine). */
+export function validateResult(db, r, { ignoreId } = {}) {
+  const errors = [];
+  const stu = db.students.find((s) => s.classId === r.classId && studentKey(s.id) === studentKey(r.studentId) && !s.removed);
+  if (!stu) errors.push(err('studentId', `Student ${cleanStudentId(r.studentId) || '(none)'} is not in this class.`, 'unknown-student'));
+  const mod = db.modules.find((m) => m.classId === r.classId && moduleKey(m.code) === moduleKey(r.moduleCode));
+  if (!mod) errors.push(err('moduleCode', `Module ${r.moduleCode || '(none)'} is not set up for this class.`, 'unknown-module'));
+  const grade = normalizeGrade(r.grade);
+  if (!grade) errors.push(err('grade', r.grade ? `"${r.grade}" is not a grade in the handbook.` : 'A grade is required: marks alone are never turned into a final grade automatically.', 'invalid-grade'));
+  for (const f of ['marks', 'ca', 'esa']) {
+    if (r[f] !== '' && r[f] !== null && r[f] !== undefined) {
+      if (!hasNum(r[f]) || Number(r[f]) < 0 || Number(r[f]) > 100) errors.push(err(f, `${f.toUpperCase()} must be a number from 0 to 100.`, 'invalid-marks'));
+    }
+  }
+  if (r.date && !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) errors.push(err('date', 'Use the date format YYYY-MM-DD.', 'invalid-date'));
+  const key = resultKey(r);
+  if (db.results.some((x) => !x.deleted && x.id !== ignoreId && resultKey(x) === key)) errors.push(err('duplicate', 'A result for this student, module, attempt and exam type already exists. Edit it instead.', 'duplicate'));
+  return errors;
+}
+
+function buildResult(d, r, at, source) {
+  const mod = d.modules.find((m) => m.classId === r.classId && moduleKey(m.code) === moduleKey(r.moduleCode));
+  const stu = d.students.find((s) => s.classId === r.classId && studentKey(s.id) === studentKey(r.studentId));
+  return {
+    id: nextId(d, 'r'), classId: r.classId, studentId: stu.id, moduleCode: mod.code,
+    year: mod.year, semester: mod.semester,
+    examType: r.examType || EXAM_TYPES[0], examName: r.examName || '', date: r.date || '', attempt: Number(r.attempt) || 1,
+    grade: normalizeGrade(r.grade), marks: hasNum(r.marks) ? Number(r.marks) : null, ca: hasNum(r.ca) ? Number(r.ca) : null, esa: hasNum(r.esa) ? Number(r.esa) : null,
+    source: source || r.source || 'manual', importId: r.importId || null, createdAt: at || new Date().toISOString(), history: [], deleted: false,
+  };
+}
+
+/**
+ * Save several results as ONE transaction: if any row is invalid, nothing is saved and every problem is returned.
+ * Use `onlyValid: true` to save the valid rows and report the rest (used by the import review screen after the user confirmed).
+ */
+export function addResults(db, rows, { source = 'manual', at, onlyValid = false, note = '' } = {}) {
+  const d = clone(db);
+  const problems = [];
+  const saved = [];
+  rows.forEach((r, index) => {
+    const errors = validateResult(d, r);
+    if (errors.length) { problems.push({ index, row: r, errors }); return; }
+    const rec = buildResult(d, r, at, source);
+    d.results.push(rec);
+    saved.push(rec);
+    log(d, 'add', 'result', rec.id, null, rec, note || source, at);
+  });
+  if (problems.length && !onlyValid) return { ok: false, problems, db };
+  return { ok: true, db: d, saved, problems };
+}
+
+/** Edit a result. The previous values stay in `history` and in the audit log. */
+export function editResult(db, id, changes, { at, reason = '' } = {}) {
+  const d = clone(db);
+  const r = d.results.find((x) => x.id === id && !x.deleted);
+  if (!r) return { ok: false, errors: [err('id', 'Result not found.', 'not-found')] };
+  const merged = { ...r, ...changes };
+  const errors = validateResult(d, merged, { ignoreId: id });
+  if (errors.length) return { ok: false, errors };
+  const before = { grade: r.grade, marks: r.marks, ca: r.ca, esa: r.esa, date: r.date, examType: r.examType, examName: r.examName, attempt: r.attempt };
+  r.history.push({ at: at || new Date().toISOString(), before, reason });
+  r.grade = normalizeGrade(merged.grade);
+  for (const f of ['marks', 'ca', 'esa']) r[f] = hasNum(merged[f]) ? Number(merged[f]) : null;
+  for (const f of ['date', 'examType', 'examName']) r[f] = merged[f] ?? r[f];
+  r.attempt = Number(merged.attempt) || 1;
+  log(d, 'edit', 'result', id, before, { grade: r.grade, marks: r.marks, ca: r.ca, esa: r.esa, date: r.date, examType: r.examType, examName: r.examName, attempt: r.attempt }, reason, at);
+  return { ok: true, db: d };
+}
+
+/** Deleting hides the row from every calculation but keeps it in the database for the audit trail. */
+export function deleteResult(db, id, { at, reason = '' } = {}) {
+  const d = clone(db);
+  const r = d.results.find((x) => x.id === id && !x.deleted);
+  if (!r) return { ok: false, errors: [err('id', 'Result not found.', 'not-found')] };
+  r.deleted = true;
+  log(d, 'delete', 'result', id, { grade: r.grade, marks: r.marks }, null, reason, at);
+  return { ok: true, db: d };
+}
+
+// ---------------------------------------------------------------- student matching (for imports)
+
+/**
+ * Match an extracted { id, name } with the class roster. ID is the primary key; a name is only a hint.
+ *   exact   same student ID
+ *   name    no ID found / unknown ID, but the name matches exactly one student  -> needs the user's confirmation
+ *   none    nothing usable
+ */
+export function matchStudent(db, classId, { id, name }) {
+  const roster = classStudents(db, classId);
+  const k = studentKey(id);
+  if (k) {
+    const hit = roster.find((s) => studentKey(s.id) === k);
+    if (hit) return { type: 'exact', student: hit, confidence: 1 };
+  }
+  const nk = nameKey(name);
+  if (nk) {
+    const same = roster.filter((s) => nameKey(s.name) === nk);
+    if (same.length === 1) return { type: 'name', student: same[0], confidence: k ? 0.4 : 0.6, note: k ? 'ID not on the roster; matched by name only.' : 'No ID found; matched by name only.' };
+    const parts = nk.split(' ').filter((p) => p.length > 1);
+    if (parts.length >= 2) {
+      const loose = roster.filter((s) => { const sn = nameKey(s.name); return parts.every((p) => sn.includes(p)); });
+      if (loose.length === 1) return { type: 'name', student: loose[0], confidence: 0.3, note: 'Partial name match only. Please confirm.' };
+    }
+  }
+  return { type: 'none', student: null, confidence: 0 };
+}
+
+// ---------------------------------------------------------------- calculation + history
+
+function rankingOptions(db) { return { tieRule: db.settings.tieRule, repeatGradeCap: db.settings.repeatGradeCap, repeatAttemptRule: db.settings.repeatAttemptRule }; }
+
+/** Everything the dashboard shows for one semester: ranking, module rankings, my SGPA. */
+export function computeSemester(db, classId, year, semester) {
+  const students = classStudents(db, classId);
+  const modules = classModules(db, classId, year, semester);
+  const index = indexResults(db.results.filter((r) => r.classId === classId && !r.deleted && students.some((s) => studentKey(s.id) === studentKey(r.studentId))));
+  const options = rankingOptions(db);
+  const ranking = rankSemester(students, modules, index, options);
+  const moduleRankings = modules.map((m) => rankModule(students, index, m, options));
+  const me = db.selfStudentId ? students.find((s) => studentKey(s.id) === studentKey(db.selfStudentId)) : null;
+  const mySgpa = me ? calculateSgpa(modules, index[me.id] || {}, options) : null;
+  return { classId, year, semester, modules, ranking, moduleRankings, me, mySgpa, index };
+}
+
+export function semestersOf(db, classId) {
+  const set = new Map();
+  classModules(db, classId).forEach((m) => set.set(`${m.year}-${m.semester}`, { year: m.year, semester: m.semester }));
+  return [...set.values()].sort((a, b) => a.year - b.year || a.semester - b.semester);
+}
+
+export function computeCgpa(db, classId, studentId) {
+  const options = rankingOptions(db);
+  const students = classStudents(db, classId);
+  const index = indexResults(db.results.filter((r) => r.classId === classId && !r.deleted));
+  const sems = semestersOf(db, classId).map((s) => calculateSgpa(classModules(db, classId, s.year, s.semester), index[studentId] || {}, options));
+  const withResults = sems.filter((s) => s.completedModules > 0);
+  const all = calculateCgpa(withResults);
+  // The CGPA is final only when EVERY semester of the programme has results and is complete.
+  return { ...all, semestersWithResults: withResults.length, semestersTotal: sems.length, status: all.status === 'final' && withResults.length === sems.length ? 'final' : all.cgpa === null ? 'no-results' : 'provisional', degreeClass: all.status === 'final' && withResults.length === sems.length ? all.degreeClass : null, studentsInClass: students.length };
+}
+
+/**
+ * Recalculate EVERY semester and module ranking of a class and store a snapshot wherever something changed.
+ * Called after any result is added, edited, deleted or imported (including back-dated results),
+ * so all students' positions are refreshed, not only mine.
+ */
+export function recalculate(db, classId, { trigger = '', at = new Date().toISOString() } = {}) {
+  const d = clone(db);
+  const created = [];
+  const lastOf = (scopeKey, kind, moduleCode) => [...d.snapshots].reverse().find((s) => s.scopeKey === scopeKey && s.kind === kind && (s.moduleCode || null) === (moduleCode || null));
+  for (const sem of semestersOf(d, classId)) {
+    const calc = computeSemester(d, classId, sem.year, sem.semester);
+    const scopeKey = `${classId}|${sem.year}-${sem.semester}`;
+    if (calc.ranking.status !== 'no-results') {
+      const snap = makeSnapshot({ scopeKey, label: `Year ${sem.year} · Semester ${sem.semester}`, kind: 'semester', ranking: calc.ranking, selfId: d.selfStudentId, at, trigger });
+      snap.completedModules = calc.mySgpa ? calc.mySgpa.completedModules : null;
+      snap.commonModules = calc.ranking.commonModules;
+      if (snapshotChanged(lastOf(scopeKey, 'semester'), snap)) { d.snapshots.push(snap); created.push(snap.id); }
+    }
+    for (const mr of calc.moduleRankings) {
+      if (mr.status === 'no-results') continue;
+      const snap = makeSnapshot({ scopeKey, label: mr.module.code, kind: 'module', moduleCode: mr.module.code, ranking: { rows: mr.rows.map((r) => ({ ...r, ranked: true })), status: mr.status, total: mr.total }, selfId: d.selfStudentId, at, trigger });
+      if (snapshotChanged(lastOf(scopeKey, 'module', mr.module.code), snap)) { d.snapshots.push(snap); created.push(snap.id); }
+    }
+  }
+  return { db: d, created };
+}
+
+/** The most recent snapshot BEFORE the latest one (what the movement arrows compare against). */
+export function previousSnapshot(db, scopeKey, kind, moduleCode = null) {
+  const list = db.snapshots.filter((s) => s.scopeKey === scopeKey && s.kind === kind && (s.moduleCode || null) === moduleCode);
+  return list.length >= 2 ? list[list.length - 2] : null;
+}
+
+export function rankingWithMovement(db, calc) {
+  const scopeKey = `${calc.classId}|${calc.year}-${calc.semester}`;
+  return withMovement(calc.ranking, previousSnapshot(db, scopeKey, 'semester'));
+}
+
+export function myHistory(db, classId, year, semester) {
+  const scopeKey = `${classId}|${year}-${semester}`;
+  return db.snapshots.filter((s) => s.scopeKey === scopeKey && s.kind === 'semester').map((s) => ({ at: s.at, trigger: s.trigger, status: s.status, total: s.total, rank: s.self?.rank ?? null, gpa: s.self?.gpa ?? null, sgpa: s.self?.sgpa ?? null, completedModules: s.self?.completedModules ?? null }));
+}
+
+// ---------------------------------------------------------------- backup / restore
+
+export function exportDb(db) { return JSON.stringify({ app: 'unidesk-results', exportedAt: new Date().toISOString(), db }, null, 1); }
+
+export function parseBackup(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return { ok: false, error: 'This file is not valid JSON.' }; }
+  const db = data && data.app === 'unidesk-results' ? data.db : null;
+  if (!db || typeof db !== 'object') return { ok: false, error: 'This is not a UniDesk results backup.' };
+  for (const t of ['classes', 'students', 'modules', 'results', 'audit', 'snapshots', 'imports']) if (!Array.isArray(db[t])) return { ok: false, error: `The backup is missing the "${t}" table.` };
+  if (Number(db.version) > DB_VERSION) return { ok: false, error: 'This backup was made by a newer version of UniDesk.' };
+  return { ok: true, db: { ...emptyDb(), ...db, settings: { ...emptyDb().settings, ...(db.settings || {}) } } };
+}
