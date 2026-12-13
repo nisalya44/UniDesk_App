@@ -1,0 +1,109 @@
+// Google Drive backups. Runs only in the Electron main process: tokens never reach the page.
+// Scope drive.file = UniDesk can only see files that UniDesk itself created.
+const http = require('node:http');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const FILES = 'https://www.googleapis.com/drive/v3/files';
+
+function createDrive({ file, safeStorage, openExternal, fetch = globalThis.fetch, timeout = 180000 }) {
+  let access = null, connecting = false;
+  const load = () => {
+    if (!fs.existsSync(file)) return {};
+    try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(file))); }
+    catch { throw new Error('Saved Google sign-in cannot be read. Disconnect and set up again.'); }
+  };
+  const store = data => {
+    // Refuse rather than fall back to plain text.
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption is unavailable, so sign-in cannot be saved safely.');
+    fs.writeFileSync(file, safeStorage.encryptString(JSON.stringify(data)));
+  };
+  const check = async res => {
+    if (res.ok) return res;
+    const body = await res.json().catch(() => ({}));
+    if (body.error === 'invalid_grant') throw new Error('Google sign-in expired or was revoked. Disconnect, then connect again.');
+    throw new Error(`Google Drive: ${body.error?.message || body.error_description || body.error || res.status}`);
+  };
+  const tokenRequest = async params => (await check(await fetch(TOKEN_URL, { method: 'POST', body: new URLSearchParams(params) }))).json();
+  async function token() {
+    if (access && access.expires > Date.now()) return access.value;
+    const { client, refresh } = load();
+    if (!refresh) throw new Error('Connect Google Drive first.');
+    const t = await tokenRequest({ ...client, refresh_token: refresh, grant_type: 'refresh_token' });
+    access = { value: t.access_token, expires: Date.now() + (t.expires_in - 60) * 1000 };
+    return access.value;
+  }
+  const api = async (url, options = {}) => check(await fetch(url, { ...options, headers: { ...options.headers, Authorization: `Bearer ${await token()}` } }));
+
+  // System browser + loopback redirect + PKCE, as Google documents for desktop apps.
+  function authorize(client) {
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    const state = crypto.randomBytes(16).toString('hex');
+    return new Promise((resolve, reject) => {
+      let redirect, timer;
+      const done = (error, value) => { clearTimeout(timer); server.close(); error ? reject(error) : resolve(value); };
+      const server = http.createServer((req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        if (url.searchParams.get('state') !== state) return res.writeHead(400).end();
+        const code = url.searchParams.get('code');
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end(code ? 'Done. Return to UniDesk.' : 'Sign-in cancelled. Return to UniDesk.');
+        if (!code) return done(new Error('Google sign-in was cancelled.'));
+        done(null, { code, code_verifier: verifier, redirect_uri: redirect });
+      });
+      server.on('error', done);
+      server.listen(0, '127.0.0.1', () => {
+        redirect = `http://127.0.0.1:${server.address().port}`;
+        timer = setTimeout(() => done(new Error('Google sign-in timed out.')), timeout);
+        const query = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', state, code_challenge_method: 'S256', code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url') });
+        Promise.resolve(openExternal(`https://accounts.google.com/o/oauth2/v2/auth?${query}`)).catch(done);
+      });
+    });
+  }
+
+  return {
+    status() { const d = load(); return { configured: !!d.client, connected: !!d.refresh }; },
+    setup(json) {
+      const c = JSON.parse(json).installed;
+      if (!c?.client_id || !c?.client_secret) throw new Error('Choose the JSON of an OAuth client of type "Desktop app".');
+      access = null;
+      store({ client: { client_id: c.client_id, client_secret: c.client_secret } });
+    },
+    async connect() {
+      const { client } = load();
+      if (!client) throw new Error('Add your Google client file first.');
+      if (connecting) throw new Error('A sign-in window is already open in your browser.');
+      connecting = true;
+      try {
+        const t = await tokenRequest({ ...client, ...await authorize(client), grant_type: 'authorization_code' });
+        if (!t.refresh_token || !t.scope?.includes(SCOPE)) throw new Error('Drive permission was not granted. Try again and allow access.');
+        store({ client, refresh: t.refresh_token });
+        access = { value: t.access_token, expires: Date.now() + (t.expires_in - 60) * 1000 };
+      } finally { connecting = false; }
+    },
+    async disconnect() {
+      let data = {};
+      try { data = load(); } catch { /* unreadable: just delete it */ }
+      if (data.refresh) await fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: data.refresh }) }).catch(() => {});
+      access = null;
+      fs.rmSync(file, { force: true });
+    },
+    async upload(name, bytes) {
+      if (!/^[\w.-]+\.unidesk$/.test(name)) throw new Error('Invalid backup name.');
+      const start = await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, appProperties: { app: 'unidesk' } }) });
+      const result = await (await api(start.headers.get('location'), { method: 'PUT', headers: { 'Content-Type': 'application/zip' }, body: bytes })).json();
+      return { id: result.id };
+    },
+    async list() {
+      const q = new URLSearchParams({ q: "appProperties has { key='app' and value='unidesk' } and trashed=false", orderBy: 'createdTime desc', pageSize: '20', fields: 'files(id,name,size,createdTime)' });
+      return (await (await api(`${FILES}?${q}`)).json()).files;
+    },
+    async download(id) {
+      if (!/^[\w-]+$/.test(id)) throw new Error('Invalid file id.');
+      return new Uint8Array(await (await api(`${FILES}/${id}?alt=media`)).arrayBuffer());
+    },
+  };
+}
+
+module.exports = { createDrive };

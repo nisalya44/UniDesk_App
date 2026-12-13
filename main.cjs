@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, shell, session } = require('electron');
+const { app, BrowserWindow, dialog, shell, session, ipcMain, safeStorage } = require('electron');
+const { createDrive } = require('./cloud.cjs');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,7 +26,7 @@ const server = http.createServer((req, res) => {
 });
 
 function createWindow() {
-  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, preload: path.join(__dirname, 'preload.cjs') } });
   win.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== ORIGIN) { event.preventDefault(); if (/^https?:/.test(url)) void shell.openExternal(url); }
   });
@@ -49,6 +50,13 @@ else {
       }
     }
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications'));
+    const drive = createDrive({ file: path.join(app.getPath('userData'), 'google-drive.bin'), safeStorage, openExternal: url => shell.openExternal(url) });
+    ipcMain.handle('drive', async (event, action, ...args) => {
+      try {
+        if (new URL(event.senderFrame.url).origin !== ORIGIN || !Object.hasOwn(drive, action)) throw new Error('Request blocked.');
+        return { value: await drive[action](...args) };
+      } catch (error) { return { error: error.message }; }
+    });
     server.once('error', () => { dialog.showErrorBox('UniDesk', 'UniDesk could not start because its local port is already in use. Close other running copies and try again.'); app.quit(); });
     server.listen(PORT, '127.0.0.1', createWindow);
   });

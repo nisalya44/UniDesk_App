@@ -1,0 +1,9 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+// Only named actions are exposed; tokens stay in the main process.
+const call = action => async (...args) => {
+  const reply = await ipcRenderer.invoke('drive', action, ...args);
+  if (reply.error) throw new Error(reply.error);
+  return reply.value;
+};
+contextBridge.exposeInMainWorld('unideskCloud', Object.fromEntries(['status', 'setup', 'connect', 'disconnect', 'upload', 'list', 'download'].map(a => [a, call(a)])));

@@ -202,7 +202,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-calendar-date]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.calendarDate;render();});
     if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();notifyActivity('profile','Profile saved',actClip(state.profile.name),{key:'profile-save'});};
     $$('[data-theme]').forEach(b=>b.onclick=()=>setTheme(b.dataset.theme));
-    if($('#exportData'))$('#exportData').onclick=exportData;
+    if($('#exportData'))$('#exportData').onclick=()=>exportData();bindDrive();
     if($('#importData'))$('#importData').onclick=()=>$('#importInput').click();
     if($('#importInput'))$('#importInput').onchange=importData;
     if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();notifyActivity('settings','Grading scale saved','',{key:'grade-scale'});};
@@ -318,11 +318,11 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     showModal(`<div class="modal bk-modal" role="alertdialog" aria-modal="true"><div class="modal-head"><h2><span class="bk-mark ${ok?'ok':'bad'}">${ok?'✓':'!'}</span>${esc(title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p class="bk-intro">${esc(message)}</p>${groups.filter(g=>g[1].length).map(([name,list])=>`<h4 class="bk-group">${esc(name)}</h4><ul class="bk-result">${list.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')}</div><div class="modal-foot"><button class="button button-primary" data-close-modal>Done</button></div></div>`);
     $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
   }
-  function exportData(){
+  function exportData(deliver=null){
     const source=captureWorkspace();
-    sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:runExport});
+    sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runExport(ids,all,deliver)});
   }
-  async function runExport(ids,all){
+  async function runExport(ids,all,deliver){
     try{
       const full=captureWorkspace(),snapshot=all?full:pickSections(full,ids);
       let records=cloudUser?[]:await allLocalBlobs();
@@ -336,7 +336,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
       for(const id of required){if(have.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create the backup: missing file ${(snapshot.files?.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});have.add(id);}
       const options=all?{}:{sections:ids,moduleRefs:(full.modules||[]).map(m=>({id:m.id,code:m.code}))};
-      const blob=await createBackup(snapshot,records,options),url=URL.createObjectURL(blob),a=document.createElement('a'),name=`unidesk-${all?'complete':'partial'}-${todayISO()}.unidesk`;
+      const blob=await createBackup(snapshot,records,options),stamp=deliver?`-${Date.now()}`:'';
+      if(deliver){const cloudName=`unidesk-${all?'complete':'partial'}-${todayISO()}${stamp}.unidesk`;await deliver(cloudName,new Uint8Array(await blob.arrayBuffer()));backupResult(true,'Saved to Google Drive',`${cloudName} was uploaded.`,[['Included',sectionLabels(ids)]]);return;}
+      const url=URL.createObjectURL(blob),a=document.createElement('a'),name=`unidesk-${all?'complete':'partial'}-${todayISO()}.unidesk`;
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
       notifyActivity('backups','Backup exported',all?'Includes all uploaded files and images':`${ids.length} selected sections`,{key:'backup-export'});
       backupResult(true,'Backup ready',`${name} holds ${records.length} file${records.length===1?'':'s'}. If a save window opens, choose where to keep it.`,[['Included',sectionLabels(ids)],['Left out',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))]]);
@@ -384,6 +386,32 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       if(unlinked)notes.push(`${unlinked} item${unlinked===1?' points':'s point'} to a module you do not have. Restore Modules from the same backup to reconnect.`);
       backupResult(true,'Restore complete',everything?'Your workspace now matches the backup.':'Only the sections you ticked were changed.',[['Restored',sectionLabels(ids)],['Left untouched',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))],['Please note',notes]]);
     }catch(error){backupResult(false,'Restore failed',`${error.message||'Could not restore the backup.'} Your original workspace was kept.`);}
+  }
+
+  // ---- Google Drive (desktop app only; the bridge comes from preload.cjs on the top window)
+  const driveApi=window.parent.unideskCloud||window.unideskCloud;
+  async function bindDrive(){
+    const box=$('#driveBox');if(!box)return;
+    if(!driveApi){box.innerHTML='<span class="form-help">Available in the installed desktop app only.</span>';return;}
+    const fail=error=>backupResult(false,'Google Drive problem',error.message);
+    try{
+      const s=await driveApi.status();
+      const button=(id,label,kind='secondary')=>`<button class="button button-${kind}" id="${id}">${label}</button>`;
+      box.innerHTML=`<div class="setting-actions">${s.connected?button('driveBackup','Back up to Drive','primary')+button('driveRestore','Restore from Drive'):s.configured?button('driveConnect','Connect Google Drive','primary'):button('driveSetup','Add Google client file','primary')+'<input type="file" id="driveClient" accept=".json" hidden>'}${s.configured?button('driveOff',s.connected?'Disconnect':'Remove setup','quiet'):''}</div>`;
+      const on=(id,fn)=>{const b=$('#'+id,box);if(b)b.onclick=async()=>{b.disabled=true;try{await fn();}catch(error){fail(error);}b.disabled=false;};};
+      on('driveSetup',()=>$('#driveClient').click());
+      if($('#driveClient'))$('#driveClient').onchange=async e=>{try{await driveApi.setup(await e.target.files[0].text());bindDrive();}catch(error){fail(error);}};
+      on('driveConnect',async()=>{toast('Finish signing in using your browser');await driveApi.connect();await bindDrive();});
+      on('driveOff',async()=>{await driveApi.disconnect();await bindDrive();});
+      on('driveBackup',()=>exportData(driveApi.upload));
+      on('driveRestore',async()=>{
+        const files=await driveApi.list();
+        if(!files.length)return backupResult(false,'No Drive backups','Back up to Drive first.');
+        showModal(`<div class="modal bk-modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Drive backups</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><div class="bk-list">${files.map(f=>`<button type="button" class="button button-quiet" data-drive-file="${esc(f.id)}">${esc(f.name)} · ${fmtBytes(Number(f.size)||0)}</button>`).join('')}</div></div></div>`);
+        $('[data-close-modal]').onclick=closeModal;
+        $$('[data-drive-file]').forEach(b=>b.onclick=async()=>{b.disabled=true;b.textContent='Downloading…';try{const bytes=await driveApi.download(b.dataset.driveFile);await importData({target:{files:[new File([bytes],'drive.unidesk')],value:''}});}catch(error){fail(error);}});
+      });
+    }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span><div class="setting-actions"><button class="button button-quiet" id="driveReset">Reset Google setup</button></div>`;$('#driveReset').onclick=async()=>{await driveApi.disconnect();bindDrive();};}
   }
 
   // Header interactions
@@ -654,6 +682,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       const arch=state.modules.filter(m=>m.archived);
       body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a full backup (default), or choose only the sections you want to include.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
       <section class="st-card"><h3>Restore a backup</h3><p>Restore everything, or pick what to replace and keep the rest. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
+      <section class="st-card wide"><h3>Google Drive backup</h3><p>Manual backup and restore. UniDesk can only see the files it uploaded. Sign-in data is encrypted by Windows; backup files are not password-protected.</p><div id="driveBox"></div></section>
       <section class="st-card"><h3>Archived modules</h3><p>Restore a module to bring it back into the academic year and semester navigation.</p>${arch.length?arch.map(m=>`<div class="list-row"><div class="list-main"><strong>${esc(m.name)}</strong><small>${yearPath(m.year,m.semester)}</small></div><button class="button button-quiet" data-unarchive-module="${m.id}">Restore</button></div>`).join(''):'<span class="form-help">No archived modules.</span>'}</section>
       <section class="st-card"><h3>Data &amp; privacy</h3><p>Guest work stays in this browser. Signed-in work and uploaded files are saved privately in Lovable Cloud.</p><div class="tag">LOCAL-FIRST MODE</div><p style="margin-top:16px">Sign in to save your workspace and resources privately in Lovable Cloud.</p><div class="tag">CLOUD SYNC AVAILABLE</div></section></div>`;
     }
