@@ -20,6 +20,7 @@ export const ACTIVITY_SECTIONS = [
   { key: 'exams', label: 'Exams & Results', hint: 'Added, edited, deleted' },
   { key: 'planner', label: 'Study Planner', hint: 'Sessions, tasks, completed work, smart plans' },
   { key: 'files', label: 'Resources & Files', hint: 'Uploaded or removed' },
+  { key: 'media', label: 'Media Library', hint: 'Videos, pictures and links added, edited, removed' },
   { key: 'general', label: 'Modules, timetable & countdowns', hint: 'Added, edited, deleted' },
   { key: 'profile', label: 'Profile', hint: 'Details and photos' },
   { key: 'settings', label: 'Settings', hint: 'Theme, start page, grading scale, resets' },

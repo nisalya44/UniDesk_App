@@ -13,6 +13,7 @@ import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';       
 import { getNote, setNote, MAX_NOTE } from './reminder-notes.js';
 import { NOTIF_SOUNDS, NOTIF_MAX_SECONDS, NOTIF_PLAY_CAP_MS, normalizeNotifSound, shouldPlayNotifSound, validateNotifFile } from './notif-sound-rules.js'; // notification sound (separate from alarms)
 import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDeduper } from './activity-rules.js'; // app activity notifications                // personal notes
+import { MAX_TAGS, classifyFile, parseOnlineUrl, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, defaultLinkTitle, mediaBlobIds, thumbBlobId, totalLocalBytes, PROVIDER_LABEL, SUPPORTED_LINKS_HINT, THUMB_MAX, THUMB_QUALITY, VIDEO_THUMB_TIMEOUT_MS } from './media-rules.js'; // Media Library
 import { UNDO_BULK_LIMIT, UNDO_GESTURE_MS, snapshotOf, diffSnapshots, applyChanges, labelFor, createUndoManager, shortcutAction, isEditableTarget } from './undo-rules.js'; // Undo / Redo
 import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
@@ -45,7 +46,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     ['Personality Development','ISC1131',1,2,'#63caa5','✦'],
     ['Communication Skills II (English)','ISC1142',1,2,'#74a6d9','Aa']
   ].map(([name,code,year,semester,color,icon])=>({id:uid(),name,code,year,semester,color,icon,description:'',archived:false,createdAt:new Date().toISOString()}));
-  const initialState = () => ({version:1,profile:{name:'Nisalya',degree:'BICT',university:'University of Sri Jayewardenepura',faculty:'Faculty of Technology'},modules:seedModules,assignments:[],notes:[],files:[],events:[],exams:[],sessions:[],countdowns:[],lessons:[],studyTasks:[],focusLog:[],studyGoals:{daily:60,weekly:300,monthly:1200},examTimetable:null,alarms:[],alertLog:[],settings:{theme:'dark',weekStartsMonday:true,gradeScale:{}}});
+  const initialState = () => ({version:1,profile:{name:'Nisalya',degree:'BICT',university:'University of Sri Jayewardenepura',faculty:'Faculty of Technology'},modules:seedModules,assignments:[],notes:[],files:[],media:[],events:[],exams:[],sessions:[],countdowns:[],lessons:[],studyTasks:[],focusLog:[],studyGoals:{daily:60,weekly:300,monthly:1200},examTimetable:null,alarms:[],alertLog:[],settings:{theme:'dark',weekStartsMonday:true,gradeScale:{}}});
   function loadState(){try{const raw=localStorage.getItem(STORAGE_KEY);if(!raw)return initialState();const parsed=JSON.parse(raw);return {...initialState(),...parsed,profile:{...initialState().profile,...parsed.profile},settings:{...initialState().settings,...parsed.settings,gradeScale:{...(parsed.settings?.gradeScale||{})}}};}catch(e){console.warn('Could not read UniDesk data',e);return initialState();}}
   let state=loadState();
   let examTab = 'Results';   // v8: open tab of the Exams page ('Results' | 'Timetable'); saved with the workspace view
@@ -70,9 +71,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function setPage(next){freshNav=true;page=next;currentModuleId=null;render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
   function navigateModule(id){freshNav=true;currentModuleId=id;moduleTab='Overview';page='module';render();closeSidebar();window.scrollTo({top:0,behavior:'smooth'});}
   function navigateSemester(year,semester){page=`semester-${year}-${semester}`;currentModuleId=null;render();closeSidebar();}
-  function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders',history:'History'})[page]||'Overview';}
+  function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',media:'Media Library',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders',history:'History'})[page]||'Overview';}
   function renderTree(){const root=$('#academicTree');root.innerHTML=years.map((year,i)=>{const y=i+1,mods=activeModules().filter(m=>m.year===y),isOpen=openedYears.has(String(y));return `<div class="year-node"><button class="year-toggle ${isOpen?'open':''}" data-year-toggle="${y}" data-tip="${year} · ${mods.length} module${mods.length===1?'':'s'}"><span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span><span class="year-dot" style="--year-color:${yearColors[i]}"></span><span>${year}</span><span class="year-count">${mods.length}</span></button><div class="semester-list ${isOpen?'open':''}">${[1,2].map(s=>{const key=`${y}-${s}`,sm=mods.filter(m=>m.semester===s),semOpen=openedSemesters.has(key);return `<div><button class="semester-toggle" data-sem-toggle="${key}"><span>◦</span> Semester ${s}<span class="year-count">${sm.length}</span><span class="sem-arrow">${semOpen?'⌄':'›'}</span></button><div class="module-links ${semOpen?'open':''}">${sm.map(m=>`<button class="module-link ${page==='module'&&currentModuleId===m.id?'active':''}" data-open-module="${m.id}" title="${esc(m.name)}">${esc(m.name)}<span class="module-mini-code">${esc(m.code||'MODULE CODE NEEDED')}</span></button>`).join('')||`<button class="module-link" data-add-module="${y}-${s}">＋ Add module</button>`}</div></div>`}).join('')}</div></div>`}).join('');}
-  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();mountCardAudio();break;case'history':root.innerHTML=renderHistory();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
+  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'media':root.innerHTML=renderMedia();mediaLoadThumbs();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();mountCardAudio();break;case'history':root.innerHTML=renderHistory();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
   function renderHeading(eyebrow,title,subtitle,actions=''){return `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;}
   function moduleCard(m,full=false){const tint=`${m.color}22`;return `<article class="${full?'module-list-card':'module-card'}" data-open-module="${m.id}" tabindex="0" role="button" style="--module-color:${m.color};--module-tint:${tint}"><div class="module-card-top"><span class="module-symbol">${iconSvg(m.icon)}</span><span class="more-dot">↗</span></div><h3>${esc(m.name)}</h3><p>${esc(m.code||'Module code not added')}</p>${full?`<div class="module-tags"><span class="tag">${yearPath(m.year,m.semester)}</span><span class="tag">Personal workspace</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-module="${m.id}" onclick="event.stopPropagation()">Edit details</button></div>`:`<div class="module-card-foot"><span>Year ${m.year} · Sem ${m.semester}</span><span>Open ↗</span></div>`}</article>`;}
   function emptyState(title,copy,button=''){return `<div class="empty-state"><div class="empty-symbol">✧</div><strong>${title}</strong><p>${copy}</p>${button}</div>`;}
@@ -365,12 +366,15 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       let records=cloudUser?[]:await allLocalBlobs();
       if(!all)records=selectRecords(full,records,ids);
       const have=new Set(records.map(r=>r.id));
+      const optional=[];
       const required=(snapshot.files||[]).filter(f=>f.isUpload&&!f.url).map(f=>f.id);
       if(snapshot.settings?.appearance?.hasImage||snapshot.settings?.appearance?.bg==='image')required.push('app-bg');
       // v8: the exam timetable PDF and a custom alarm sound must be inside the backup too
       if(snapshot.examTimetable?.fileId)required.push(snapshot.examTimetable.fileId);
       (snapshot.assignments||[]).forEach(a=>(a.attachments||[]).forEach(f=>required.push(f.id)));
+      (snapshot.media||[]).filter(m=>m.source==='local').forEach(m=>{required.push(m.id);if(m.hasThumb&&!have.has(thumbBlobId(m.id))){optional.push(thumbBlobId(m.id));}});
       if(snapshot.settings?.alarm?.sound==='custom')required.push('alarm-sound');if(snapshot.settings?.notifSound?.sound==='custom')required.push('notif-sound');
+      for(const id of optional){if(have.has(id))continue;const blob=await getBlob(id);if(blob){records.push({id,blob});have.add(id);}}
       for(const id of required){if(have.has(id))continue;const blob=await getBlob(id);if(!blob)throw new Error(`Cannot create the backup: missing file ${(snapshot.files?.find(f=>f.id===id)||(snapshot.assignments||[]).flatMap(a=>a.attachments||[]).find(f=>f.id===id))?.name||id}. Restore the original file first.`);records.push({id,blob});have.add(id);}
       const options=all?{}:{sections:ids,moduleRefs:(full.modules||[]).map(m=>({id:m.id,code:m.code}))};
       return {blob:await createBackup(snapshot,records,options),records};
@@ -1596,6 +1600,271 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
       $('#histClearYes').onclick = () => { state.history = []; clearTimeout(histSaveTimer); save(); closeModal(); render(); toast('History cleared'); };
     }
+  });
+
+  /* =====================================================================
+     MEDIA LIBRARY
+     Local videos / pictures and supported online links, shared across the app
+     or linked to one module. state.media holds only small details (title,
+     caption, tags, size...). The files and their thumbnails live in IndexedDB
+     (ids "<id>" and "<id>-thumb"), exactly like other uploads, so large
+     media never enters the saved JSON. Rules: media-rules.js.
+     ===================================================================== */
+  let mediaFilter = { query: '', type: 'all', source: 'all', moduleId: 'all', tag: '' };
+  let mediaUrls = [], mediaThumbRun = 0, mediaBusy = false;
+  const mediaList = () => (Array.isArray(state.media) ? state.media : (state.media = []));
+  const mediaModuleLabel = (m) => (m.moduleId && moduleById(m.moduleId) ? moduleName(m.moduleId) : 'Common library');
+  const mediaFiltered = () => filterMedia(mediaList(), mediaFilter, (id) => moduleById(id)?.name || '');
+  const mediaModuleOptions = (selected) => `<option value="">Common library (no module)</option>${state.modules.filter((m) => !m.archived || m.id === selected).map((m) => `<option value="${esc(m.id)}" ${m.id === selected ? 'selected' : ''}>${esc(m.name)}${m.archived ? ' (archived)' : ''}</option>`).join('')}`;
+  const mediaStamp = () => { undoGestureAt = Date.now(); };   // a long upload is still one user action for Undo
+
+  function mediaCardHtml(m) {
+    const local = m.source === 'local';
+    const online = !local && m.thumbUrl ? `<img data-media-img src="${esc(m.thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+    const dur = m.duration ? `<span class="media-badge dur">${esc(formatDuration(m.duration))}</span>` : '';
+    const kind = m.type === 'video' ? '<span class="media-badge play" aria-hidden="true">▶</span>' : '';
+    const info = local ? `${formatSize(m.size)}${m.width ? ` · ${m.width}×${m.height}` : ''}` : (PROVIDER_LABEL[m.provider] || 'Online');
+    return `<article class="media-card" data-media-card="${esc(m.id)}"><button class="media-thumb" data-media-open="${esc(m.id)}" data-media-thumb="${esc(m.id)}" title="${m.provider === 'youtube' || m.provider === 'vimeo' ? 'Open in your browser' : 'Open'}" aria-label="Open ${esc(m.title)}"><span class="media-ph" aria-hidden="true">${m.type === 'video' ? '▶' : '▣'}</span>${online}${kind}${dur}<span class="media-badge src">${local ? 'On this PC' : 'Online'}</span></button>
+      <div class="media-body"><strong title="${esc(m.title)}">${esc(m.title)}</strong>${m.caption ? `<p>${esc(m.caption)}</p>` : ''}<div class="media-meta">${esc(mediaModuleLabel(m))} · ${esc(info)}</div>${(m.tags || []).length ? `<div class="media-tags">${m.tags.map((t) => `<button class="media-tag" data-media-tag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}</div>
+      <div class="media-actions"><button class="button button-secondary" data-media-open="${esc(m.id)}">Open</button><button class="button button-quiet" data-media-edit="${esc(m.id)}">Edit</button><button class="button button-quiet" data-media-del="${esc(m.id)}">Delete</button></div></article>`;
+  }
+
+  function mediaGridHtml() {
+    const all = mediaList(), list = mediaFiltered();
+    if (!all.length) return emptyState('Your media library is empty', 'Add lecture videos, diagrams and photos from this computer, or paste a YouTube, Vimeo or direct picture / video link.', `<button class="button button-primary" data-media-add>＋ Add media</button> <button class="button button-secondary" data-media-link>🔗 Add a link</button>`);
+    if (!list.length) return `<div class="media-empty"><strong>No matches</strong><p>Try other words or clear the filters.</p><button class="button button-secondary" data-media-reset>Clear filters</button></div>`;
+    return `<div class="media-grid">${list.map(mediaCardHtml).join('')}</div>`;
+  }
+
+  function mediaTagsHtml() {
+    const tags = tagCounts(mediaList()).slice(0, 14);
+    if (!tags.length) return '';
+    return tags.map((t) => `<button class="filter-chip ${mediaFilter.tag.toLowerCase() === t.tag.toLowerCase() ? 'active' : ''}" data-media-tag="${esc(t.tag)}">#${esc(t.tag)} <small>${t.count}</small></button>`).join('');
+  }
+
+  function mediaCountText() {
+    const all = mediaList(), list = mediaFiltered(), bytes = totalLocalBytes(all);
+    return `${list.length === all.length ? `${all.length} item${all.length === 1 ? '' : 's'}` : `${list.length} of ${all.length} items`}${bytes ? ` · ${formatSize(bytes)} stored on this computer` : ''}`;
+  }
+
+  function renderMedia() {
+    const f = mediaFilter, chip = (key, value, label) => `<button class="filter-chip ${f[key] === value ? 'active' : ''}" data-media-filter="${key}:${value}">${label}</button>`;
+    return `${renderHeading('SHARED LIBRARY', 'Media Library', 'Videos, pictures and online links in one place. Keep them common to everything or link them to a module.', `<button class="button button-secondary" data-media-link>🔗 Add a link</button><button class="button button-primary" data-media-add>＋ Add media</button>`)}
+      <div class="filter-row"><input id="mediaSearch" class="filter-input" type="search" placeholder="⌕  Search title, caption, tags…" value="${esc(f.query)}" aria-label="Search media">
+        <select class="select-small" data-media-select="moduleId" aria-label="Filter by module"><option value="all">All modules</option><option value="common" ${f.moduleId === 'common' ? 'selected' : ''}>Common library</option>${state.modules.filter((m) => !m.archived || f.moduleId === m.id).map((m) => `<option value="${esc(m.id)}" ${f.moduleId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+        <select class="select-small" data-media-select="source" aria-label="Filter by source"><option value="all">All sources</option><option value="local" ${f.source === 'local' ? 'selected' : ''}>On this PC</option><option value="online" ${f.source === 'online' ? 'selected' : ''}>Online links</option></select>
+        ${chip('type', 'all', 'All')}${chip('type', 'image', 'Pictures')}${chip('type', 'video', 'Videos')}</div>
+      <div class="filter-row media-tagrow" id="mediaTags">${mediaTagsHtml()}</div>
+      <div class="panel"><div class="panel-head"><div><div class="panel-title">Library</div><div class="panel-subtitle" id="mediaCount">${esc(mediaCountText())}</div></div></div><div id="mediaGrid">${mediaGridHtml()}</div></div>`;
+  }
+
+  // Only the grid is redrawn while typing, so the search box keeps its cursor.
+  function mediaRefresh() {
+    const grid = $('#mediaGrid'); if (!grid) return;
+    grid.innerHTML = mediaGridHtml();
+    const tags = $('#mediaTags'); if (tags) tags.innerHTML = mediaTagsHtml();
+    const count = $('#mediaCount'); if (count) count.textContent = mediaCountText();
+    mediaLoadThumbs();
+  }
+
+  // Local thumbnails are tiny stored images; show them without touching the big files.
+  async function mediaLoadThumbs() {
+    const run = ++mediaThumbRun;
+    mediaUrls.forEach((u) => URL.revokeObjectURL(u)); mediaUrls = [];
+    for (const node of $$('[data-media-thumb]')) {
+      const m = mediaList().find((x) => x.id === node.dataset.mediaThumb);
+      if (!m || m.source !== 'local' || !m.hasThumb) continue;
+      try {
+        const blob = await getBlob(thumbBlobId(m.id));
+        if (run !== mediaThumbRun || !node.isConnected || !blob) continue;
+        const url = URL.createObjectURL(blob); mediaUrls.push(url);
+        const img = document.createElement('img'); img.dataset.mediaImg = ''; img.alt = ''; img.src = url;
+        node.prepend(img);
+      } catch (e) { /* no thumbnail: the placeholder stays */ }
+    }
+  }
+
+  const mediaWait = (target, ok, ms) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, ms);
+    const done = () => { cleanup(); resolve(); }, fail = () => { cleanup(); reject(new Error('error')); };
+    const cleanup = () => { clearTimeout(timer); target.removeEventListener(ok, done); target.removeEventListener('error', fail); };
+    target.addEventListener(ok, done, { once: true }); target.addEventListener('error', fail, { once: true });
+  });
+
+  function mediaDraw(source, width, height) {
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+    canvas.getContext('2d').drawImage(source, 0, 0, width, height);
+    return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/webp', THUMB_QUALITY));
+  }
+
+  /** Makes a small thumbnail in the browser. Never throws: a failure just means "no thumbnail". */
+  async function mediaMakeThumb(file, type) {
+    const url = URL.createObjectURL(file);
+    try {
+      if (type === 'image') {
+        const img = new Image(); img.src = url; await mediaWait(img, 'load', 15000);
+        const size = fitSize(img.naturalWidth, img.naturalHeight, THUMB_MAX);
+        return { blob: await mediaDraw(img, size.width, size.height), width: img.naturalWidth, height: img.naturalHeight };
+      }
+      const video = document.createElement('video'); video.muted = true; video.preload = 'auto'; video.playsInline = true; video.src = url;
+      await mediaWait(video, 'loadeddata', VIDEO_THUMB_TIMEOUT_MS);
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
+      const info = { duration, width: video.videoWidth, height: video.videoHeight, blob: null };
+      try {
+        const seeked = mediaWait(video, 'seeked', VIDEO_THUMB_TIMEOUT_MS);
+        video.currentTime = duration > 2 ? Math.min(duration * 0.1, 10) : 0.1;
+        await seeked;
+        const size = fitSize(video.videoWidth, video.videoHeight, THUMB_MAX);
+        info.blob = await mediaDraw(video, size.width, size.height);
+      } catch (e) { /* codec or seek problem: keep the details, skip the picture */ }
+      video.removeAttribute('src'); video.load();
+      return info;
+    } catch (e) { return { blob: null }; } finally { URL.revokeObjectURL(url); }
+  }
+
+  function mediaAddModal() {
+    const preset = mediaFilter.moduleId !== 'all' && mediaFilter.moduleId !== 'common' ? mediaFilter.moduleId : '';
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Add media</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="mediaAddForm"><div class="modal-body"><div class="form-grid">
+      <div class="form-field full"><label>Videos or pictures *</label><input type="file" name="files" multiple accept="image/*,video/*" required><small class="p-hint">Videos up to 500 MB, pictures up to 50 MB. They stay on this computer, not in your saved data.</small></div>
+      <div class="form-field"><label>Module</label><select name="moduleId">${mediaModuleOptions(preset)}</select></div>
+      <div class="form-field"><label>Tags</label><input name="tags" placeholder="lecture, exam prep" maxlength="200"></div>
+      <div class="form-field full"><label>Title <small>(one file only; otherwise the file name is used)</small></label><input name="title" maxlength="120"></div>
+      <div class="form-field full"><label>Caption</label><textarea name="caption" rows="2" maxlength="600"></textarea></div>
+      <div class="form-field full media-progress" id="mediaProgress" hidden></div></div></div>
+      <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Add to library</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = () => { if (!mediaBusy) closeModal(); }));
+    $('#mediaAddForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (mediaBusy) return;
+      const form = new FormData(e.target), files = [...e.target.elements.files.files];
+      mediaBusy = true; const submit = e.target.querySelector('[type=submit]'); submit.disabled = true;
+      const note = $('#mediaProgress'); note.hidden = false;
+      const result = await mediaAddFiles(files, { moduleId: form.get('moduleId'), tags: form.get('tags'), title: files.length === 1 ? form.get('title') : '', caption: form.get('caption') }, (i) => { note.textContent = `Adding ${i} of ${files.length}…`; submit.textContent = 'Working…'; });
+      mediaBusy = false;
+      closeModal(); render();
+      if (result.added) toast(`Added ${result.added} item${result.added === 1 ? '' : 's'} to the Media Library`);
+      if (result.errors.length) toast(result.errors.slice(0, 2).join(' '), 'error');
+    };
+  }
+
+  async function mediaAddFiles(files, fields, progress) {
+    const errors = [], items = [];
+    for (const [index, file] of files.entries()) {
+      progress?.(index + 1);
+      const check = classifyFile(file);
+      if (!check.ok) { errors.push(check.error); continue; }
+      const id = uid(); let stored = false;
+      try {
+        await putBlob(id, file); stored = true;
+        const thumb = await mediaMakeThumb(file, check.type);
+        let hasThumb = false;
+        if (thumb.blob) { try { await putBlob(thumbBlobId(id), thumb.blob); hasThumb = true; } catch (e) { /* thumbnail is optional */ } }
+        items.push(makeLocalItem({ id, file, type: check.type, ...fields, hasThumb, duration: thumb.duration, width: thumb.width, height: thumb.height }));
+      } catch (e) {
+        if (stored) { try { await deleteBlob(id); } catch (x) { /* ignore */ } }
+        errors.push(`${file.name} could not be stored (is the disk full?).`);
+      }
+    }
+    if (items.length) {
+      mediaStamp();
+      mediaList().unshift(...items.reverse());
+      save();
+      notifyActivity('media', items.length === 1 ? `${items[0].type === 'video' ? 'Video' : 'Picture'} added` : `${items.length} media items added`, items.length === 1 ? items[0].title : '', { key: `media-add:${items[0].id}` });
+    }
+    return { added: items.length, errors };
+  }
+
+  function mediaLinkModal() {
+    const preset = mediaFilter.moduleId !== 'all' && mediaFilter.moduleId !== 'common' ? mediaFilter.moduleId : '';
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Add an online link</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="mediaLinkForm"><div class="modal-body"><div class="form-grid">
+      <div class="form-field full"><label>Link *</label><input name="url" placeholder="https://www.youtube.com/watch?v=…" required maxlength="500" autocomplete="off"><small class="p-hint">${esc(SUPPORTED_LINKS_HINT)} YouTube and Vimeo open in your browser.</small><small class="media-error" id="mediaLinkError" role="alert"></small></div>
+      <div class="form-field"><label>Module</label><select name="moduleId">${mediaModuleOptions(preset)}</select></div>
+      <div class="form-field"><label>Tags</label><input name="tags" placeholder="lecture, exam prep" maxlength="200"></div>
+      <div class="form-field full"><label>Title</label><input name="title" maxlength="120" placeholder="Optional"></div>
+      <div class="form-field full"><label>Caption</label><textarea name="caption" rows="2" maxlength="600"></textarea></div></div></div>
+      <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Add link</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    $('#mediaLinkForm').onsubmit = (e) => {
+      e.preventDefault();
+      const form = new FormData(e.target), parsed = parseOnlineUrl(form.get('url')), error = $('#mediaLinkError');
+      if (!parsed.ok) { error.textContent = parsed.error; return; }
+      if (mediaList().some((m) => m.source === 'online' && m.url === parsed.url)) { error.textContent = 'That link is already in your library.'; return; }
+      const item = makeOnlineItem({ id: uid(), parsed, title: form.get('title'), caption: form.get('caption'), tags: form.get('tags'), moduleId: form.get('moduleId') });
+      mediaStamp(); mediaList().unshift(item); save();
+      notifyActivity('media', 'Online link added', item.title, { key: `media-add:${item.id}` });
+      closeModal(); render(); toast('Link added to the Media Library');
+    };
+  }
+
+  function mediaEditModal(id) {
+    const m = mediaList().find((x) => x.id === id); if (!m) return;
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Edit media</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="mediaEditForm"><div class="modal-body"><div class="form-grid">
+      <div class="form-field full"><label>Title *</label><input name="title" value="${esc(m.title)}" required maxlength="120"></div>
+      <div class="form-field full"><label>Caption</label><textarea name="caption" rows="3" maxlength="600">${esc(m.caption || '')}</textarea></div>
+      <div class="form-field"><label>Module</label><select name="moduleId">${mediaModuleOptions(m.moduleId)}</select></div>
+      <div class="form-field"><label>Tags</label><input name="tags" value="${esc((m.tags || []).join(', '))}" maxlength="200" placeholder="up to ${MAX_TAGS} tags, comma separated"></div>
+      <div class="form-field full"><small class="p-hint">${m.source === 'local' ? `${esc(m.fileName)} · ${esc(formatSize(m.size))} · stored on this computer` : esc(m.url)}</small></div></div></div>
+      <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">Save changes</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    $('#mediaEditForm').onsubmit = (e) => {
+      e.preventDefault();
+      const form = new FormData(e.target);
+      Object.assign(m, cleanFields({ title: form.get('title'), caption: form.get('caption'), tags: form.get('tags'), moduleId: form.get('moduleId') }, m.title), { updatedAt: Date.now() });
+      mediaStamp(); save();
+      notifyActivity('media', 'Media edited', m.title, { key: `media-edit:${m.id}` });
+      closeModal(); render(); toast('Changes saved');
+    };
+  }
+
+  function mediaDeleteModal(id) {
+    const m = mediaList().find((x) => x.id === id); if (!m) return;
+    showModal(`<div class="modal" role="alertdialog" aria-modal="true"><div class="modal-head"><h2>Delete this item?</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p style="color:var(--bright)"><strong>${esc(m.title)}</strong> will be removed from the Media Library${m.source === 'local' ? ' and its file from this computer' : ''}. You can bring it back with Ctrl+Z.</p></div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Cancel</button><button class="button button-danger" id="mediaDelYes">Delete</button></div></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    $('#mediaDelYes').onclick = async () => {
+      // Stored files go first: Undo keeps them safe (see undoHoldBlob) until nothing can bring the item back.
+      for (const blobId of mediaBlobIds(m)) { try { await deleteBlob(blobId); } catch (e) { console.warn(e); } }
+      mediaStamp(); state.media = mediaList().filter((x) => x.id !== m.id); save();
+      notifyActivity('media', 'Media deleted', m.title, { key: `media-del:${m.id}` });
+      closeModal(); render(); toast('Deleted. Press Ctrl+Z to undo.');
+    };
+  }
+
+  async function mediaOpen(id) {
+    const m = mediaList().find((x) => x.id === id); if (!m) return;
+    if (m.provider === 'youtube' || m.provider === 'vimeo') { window.open(m.url, '_blank', 'noopener,noreferrer'); toast('Opening in your browser'); return; }
+    let src = m.url, revoke = null;
+    if (m.source === 'local') {
+      try {
+        const blob = await getBlob(m.id);
+        if (!blob) { toast('This file is not available on this computer any more.', 'error'); return; }
+        src = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: m.mime })); revoke = src;
+      } catch (e) { toast('Could not open this file.', 'error'); return; }
+    }
+    const view = m.type === 'video' ? `<video src="${esc(src)}" controls preload="metadata" playsinline style="max-width:100%;max-height:62vh;border-radius:8px;background:#000"></video>` : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
+    showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>${esc(m.title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body" style="text-align:center">${view}${m.caption ? `<p style="margin:12px 0 0;color:var(--bright)">${esc(m.caption)}</p>` : ''}${(m.tags || []).length ? `<div class="media-tags" style="justify-content:center;margin-top:8px">${m.tags.map((t) => `<span class="media-tag">#${esc(t)}</span>`).join('')}</div>` : ''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Close</button></div></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = () => { closeModal(); if (revoke) URL.revokeObjectURL(revoke); }));
+  }
+
+  document.addEventListener('error', (e) => { if (e.target?.matches?.('img[data-media-img]')) e.target.remove(); }, true);   // broken online thumbnail: keep the placeholder
+  $('#pageContent').addEventListener('input', (e) => {
+    if (!e.target.matches('#mediaSearch')) return;
+    mediaFilter.query = e.target.value; mediaRefresh();
+  });
+  $('#pageContent').addEventListener('change', (e) => {
+    const sel = e.target.closest?.('[data-media-select]'); if (!sel) return;
+    mediaFilter[sel.dataset.mediaSelect] = sel.value; render();
+  });
+  $('#pageContent').addEventListener('click', (e) => {
+    const hit = (attr) => e.target.closest(`[${attr}]`);
+    let el;
+    if (hit('data-media-add')) mediaAddModal();
+    else if (hit('data-media-link')) mediaLinkModal();
+    else if ((el = hit('data-media-open'))) mediaOpen(el.dataset.mediaOpen);
+    else if ((el = hit('data-media-edit'))) mediaEditModal(el.dataset.mediaEdit);
+    else if ((el = hit('data-media-del'))) mediaDeleteModal(el.dataset.mediaDel);
+    else if ((el = hit('data-media-tag'))) { const tag = el.dataset.mediaTag; mediaFilter.tag = mediaFilter.tag.toLowerCase() === tag.toLowerCase() ? '' : tag; render(); }
+    else if ((el = hit('data-media-filter'))) { const [key, value] = el.dataset.mediaFilter.split(':'); mediaFilter[key] = value; render(); }
+    else if (hit('data-media-reset')) { mediaFilter = { query: '', type: 'all', source: 'all', moduleId: 'all', tag: '' }; render(); }
   });
 
   /* =====================================================================

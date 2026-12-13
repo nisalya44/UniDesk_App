@@ -8,6 +8,7 @@ export const SECTIONS = [
   { id: 'assignments', label: 'Assignments', hint: 'Including attached files', keys: ['assignments'] },
   { id: 'notes', label: 'My Notes', hint: 'All your notes', keys: ['notes'] },
   { id: 'files', label: 'Resources & Files', hint: 'Uploaded files and links', keys: ['files'] },
+  { id: 'media', label: 'Media Library', hint: 'Videos, pictures, online links and thumbnails', keys: ['media'] },
   { id: 'calendar', label: 'Timetable & Calendar', hint: 'Classes and events', keys: ['events'] },
   { id: 'countdowns', label: 'Countdowns', hint: 'Your countdowns', keys: ['countdowns'] },
   { id: 'exams', label: 'Exams & Results', hint: 'Results, exam timetable PDF, grading scale', keys: ['exams', 'examTimetable'], settings: ['gradeScale', 'examRem'] },
@@ -39,6 +40,7 @@ export function pickSections(state, ids) {
 export function blobOwners(state) {
   const owners = new Map();
   for (const f of state.files || []) owners.set(f.id, 'files');
+  for (const m of state.media || []) if (m.source === 'local') { owners.set(m.id, 'media'); owners.set(`${m.id}-thumb`, 'media'); }
   for (const a of state.assignments || []) for (const f of a.attachments || []) owners.set(f.id, 'assignments');
   for (const t of state.audioTracks || []) owners.set(`track-${t.id}`, 'reminders');
   if (state.examTimetable?.fileId) owners.set(state.examTimetable.fileId, 'exams');
@@ -69,7 +71,7 @@ export function availableSections(state, listed = null) {
   return SECTION_IDS.filter(id => found.has(id));
 }
 
-const LINKED = ['assignments', 'notes', 'files', 'exams', 'events', 'sessions', 'countdowns', 'lessons', 'studyTasks', 'focusLog', 'alarms'];
+const LINKED = ['assignments', 'notes', 'files', 'media', 'exams', 'events', 'sessions', 'countdowns', 'lessons', 'studyTasks', 'focusLog', 'alarms'];
 
 // Module ids are random per installation, so reconnect broken links by module code.
 function relinkModules(state, knownModules) {
@@ -122,6 +124,7 @@ export function mergeSections(current, incoming, ids, { snapshot = true, moduleR
   // Files to remove: ones the replaced sections used that nothing references any more.
   const after = blobOwners(state), stillUsed = new Set([
     ...(state.files || []).map(f => f.id),
+    ...(state.media || []).filter(m => m.source === 'local').flatMap(m => [m.id, `${m.id}-thumb`]),
     ...(state.assignments || []).flatMap(a => (a.attachments || []).map(f => f.id)),
   ]);
   const deleteIds = [...blobOwners(current)]

@@ -11,19 +11,19 @@
  * (as JSON text), never a copy of the whole workspace, so steps stay small.
  *
  * Supported data: modules, assignments, notes, exams, timetable items,
- * countdowns, lessons, study tasks, study sessions and resources.
+ * countdowns, lessons, study tasks, study sessions, resources and media items.
  * Not supported (on purpose): settings, timers, focus log, alerts, profile and
  * the exam-timetable PDF - those are not simple create/edit/delete actions.
  */
 
-export const UNDO_KEYS = ['modules', 'assignments', 'notes', 'exams', 'events', 'countdowns', 'lessons', 'studyTasks', 'sessions', 'files'];
+export const UNDO_KEYS = ['modules', 'assignments', 'notes', 'exams', 'events', 'countdowns', 'lessons', 'studyTasks', 'sessions', 'files', 'media'];
 export const UNDO_MAX_STEPS = 50;          // oldest step falls off after this many
 export const UNDO_MAX_BYTES = 3_000_000;   // ...or when the saved text grows past this
 export const UNDO_MERGE_MS = 1500;         // quick edits of the same item become one step
 export const UNDO_BULK_LIMIT = 40;         // more items than this in one save = import/restore, not a user step
 export const UNDO_GESTURE_MS = 5000;       // a save only counts as a user action shortly after a click/key/submit
 
-const NOUN = { modules: 'module', assignments: 'assignment', notes: 'note', exams: 'exam', events: 'timetable item', countdowns: 'countdown', lessons: 'lesson', studyTasks: 'study task', sessions: 'study session', files: 'resource' };
+const NOUN = { modules: 'module', assignments: 'assignment', notes: 'note', exams: 'exam', events: 'timetable item', countdowns: 'countdown', lessons: 'lesson', studyTasks: 'study task', sessions: 'study session', files: 'resource', media: 'media item' };
 
 /* ---------- blobs (attachments / uploaded resources live outside the data) ---------- */
 
@@ -32,6 +32,7 @@ export function blobIdsOfItem(key, item) {
   const ids = [];
   if (!item || typeof item !== 'object') return ids;
   if (key === 'files' && item.id != null) ids.push(String(item.id));
+  if (key === 'media' && item.source === 'local' && item.id != null) ids.push(String(item.id), `${item.id}-thumb`);
   if (Array.isArray(item.attachments)) for (const a of item.attachments) if (a && a.id != null) ids.push(String(a.id));
   return ids;
 }
@@ -58,7 +59,7 @@ export function snapshotOf(state, keys = UNDO_KEYS) {
 }
 
 const blobsOfText = (key, text) => {
-  if (text == null || (key !== 'files' && !text.includes('"attachments"'))) return [];
+  if (text == null || (key !== 'files' && key !== 'media' && !text.includes('"attachments"'))) return [];
   try { return blobIdsOfItem(key, JSON.parse(text)); } catch { return []; }
 };
 

@@ -25,7 +25,7 @@ export async function createBackup(state, records, { sections = null, moduleRefs
   return new Blob([zipSync(entries, { level: 6 })], { type: 'application/zip' });
 }
 
-const LISTS = { modules: 'modules', assignments: 'assignments', notes: 'notes', files: 'files', events: 'calendar', countdowns: 'countdowns', exams: 'exams', sessions: 'planner', lessons: 'planner', studyTasks: 'planner', focusLog: 'planner', alarms: 'reminders', alertLog: 'reminders', audioTracks: 'reminders' };
+const LISTS = { modules: 'modules', assignments: 'assignments', notes: 'notes', files: 'files', media: 'media', events: 'calendar', countdowns: 'countdowns', exams: 'exams', sessions: 'planner', lessons: 'planner', studyTasks: 'planner', focusLog: 'planner', alarms: 'reminders', alertLog: 'reminders', audioTracks: 'reminders' };
 
 /** Shape check shared by zip and old JSON backups. sections = null means a full backup. */
 export function validateState(state, sections = null) {
@@ -62,6 +62,9 @@ export async function readBackup(buffer) {
   }
   for (const file of state.files || []) {
     if (file.isUpload && !file.url && !seen.has(file.id)) throw new Error(`Missing attachment: ${file.name || file.id}`);
+  }
+  for (const m of state.media || []) {
+    if (m.source === 'local' && !seen.has(m.id)) throw new Error(`Missing media file: ${m.title || m.id}`);
   }
   for (const a of state.assignments || []) {
     for (const f of a.attachments || []) {
