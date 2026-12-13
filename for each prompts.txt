@@ -1,0 +1,1 @@
+App: UniDesk (https://github.com/nisalya44/UniDesk_App.git). Give me only the changed files with full paths so I can replace them in C:\Users\nisal\AppData\Local\Programs\UniDesk\resources\app\public\unidesk. Do not touch features outside this task. The app must not lag: keep animations light, avoid heavy loops and large re-renders.

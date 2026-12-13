@@ -1,0 +1,7 @@
+cd /d D:\Projects\UniDesk_App
+git pull --ff-only origin main
+robocopy "C:\Users\nisal\AppData\Local\Programs\UniDesk\resources\app" "D:\Projects\UniDesk_App" /E /XO /XD .git /XF .gitignore README.md /NJH /NJS /NDL
+git status --short
+git add -A
+git commit -m "describe what you changed"
+git push

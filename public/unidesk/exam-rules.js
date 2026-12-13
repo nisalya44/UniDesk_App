@@ -8,6 +8,8 @@
  *   timetablePhase()  where is the student in the WHOLE timetable?
  *                     (not started, between exams, last exam over, all done)
  *   examReminderPlan() the full list of automatic reminders for every exam
+ *   validateCustomLead() / normalizeCustomLeads() / describeLead()
+ *                     the student's own "N minutes/hours/days/weeks before" reminders
  *
  * An "entry" is one row of the student's exam timetable:
  *   { id, moduleId, title, date:'YYYY-MM-DD', time:'HH:MM', endTime:'HH:MM',
@@ -126,6 +128,90 @@ export const EXAM_LEADS = [
 /** Default on/off map for the reminder types. */
 export const defaultExamLeads = () => Object.fromEntries(EXAM_LEADS.map((l) => [l.key, l.on]));
 
+/* ------------------------------------------------------------------ */
+/* Custom lead times ("2 hours before", "10 days before", ...)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A custom lead time is stored as { id, amount, unit, enabled } and nothing else.
+ * It only says HOW EARLY to remind - it has nothing to do with how long the alarm sound plays.
+ */
+export const CUSTOM_LEAD_UNITS = { minute: 1, hour: 60, day: 1440, week: 10080 };
+/** Longest lead time allowed (12 weeks, in minutes) and the most custom lead times a student can keep. */
+export const MAX_CUSTOM_LEAD_MINUTES = 12 * 10080;
+export const MAX_CUSTOM_LEADS = 12;
+/** Built-in reminders that sit an exact distance before the start. A custom lead may not repeat these. */
+const BUILTIN_OFFSETS = { h3: 180, h1: 60, m15: 15 };
+
+/** How many minutes before the start a custom lead rings; NaN when it is not a usable lead. */
+export function leadMinutes(lead) {
+  const per = CUSTOM_LEAD_UNITS[lead?.unit];
+  const amount = Number(lead?.amount);
+  return per && Number.isInteger(amount) && amount > 0 ? amount * per : NaN;
+}
+
+/** "15 minutes before", "1 hour before", "2 weeks before". */
+export function describeLead(lead) {
+  const n = Number(lead.amount);
+  return `${n} ${lead.unit}${n === 1 ? '' : 's'} before`;
+}
+
+/**
+ * Check one custom lead before it is saved.
+ * @param {{amount:any, unit:string}} input
+ * @param {Array<object>} existing  the custom leads already saved
+ * @param {string|null} [ignoreId]  id of the lead being edited (it may not clash with itself)
+ * @returns {{ok:true, lead:{amount:number, unit:string}} | {ok:false, error:string}}
+ */
+export function validateCustomLead(input, existing = [], ignoreId = null) {
+  const unit = String(input?.unit || '');
+  const amount = Number(input?.amount);
+  if (!CUSTOM_LEAD_UNITS[unit]) return { ok: false, error: 'Choose minutes, hours, days or weeks.' };
+  if (!Number.isInteger(amount) || amount < 1) return { ok: false, error: 'Enter a whole number of 1 or more.' };
+  const minutes = amount * CUSTOM_LEAD_UNITS[unit];
+  if (minutes > MAX_CUSTOM_LEAD_MINUTES) return { ok: false, error: 'Reminders can be at most 12 weeks before an exam.' };
+  const builtIn = Object.keys(BUILTIN_OFFSETS).find((k) => BUILTIN_OFFSETS[k] === minutes);
+  if (builtIn) return { ok: false, error: `That is the same as the built-in “${EXAM_LEADS.find((l) => l.key === builtIn).label}” reminder. Switch that one on instead.` };
+  const others = existing.filter((l) => l.id !== ignoreId);
+  if (others.some((l) => leadMinutes(l) === minutes)) return { ok: false, error: 'You already have a custom reminder for that time.' };
+  if (!ignoreId && others.length >= MAX_CUSTOM_LEADS) return { ok: false, error: `You can keep up to ${MAX_CUSTOM_LEADS} custom reminders.` };
+  return { ok: true, lead: { amount, unit } };
+}
+
+/**
+ * Clean whatever is saved (or restored from an old backup) into a safe list:
+ * invalid entries are dropped, repeats of the same time are collapsed (first one wins),
+ * unknown fields - for example anything about sound - are removed.
+ */
+export function normalizeCustomLeads(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const minutes = leadMinutes(item);
+    if (!Number.isFinite(minutes) || minutes > MAX_CUSTOM_LEAD_MINUTES || seen.has(minutes)) continue;
+    seen.add(minutes);
+    out.push({ id: typeof item.id === 'string' && item.id ? item.id : `c${minutes}`, amount: Number(item.amount), unit: item.unit, enabled: item.enabled !== false });
+    if (out.length >= MAX_CUSTOM_LEADS) break;
+  }
+  return out;
+}
+
+/** The moment a custom lead rings for one exam. Days and weeks keep the same clock time across clock changes. */
+function customLeadTime(start, lead) {
+  if (lead.unit === 'day' || lead.unit === 'week') {
+    const d = new Date(start);
+    d.setDate(d.getDate() - lead.amount * (lead.unit === 'week' ? 7 : 1));
+    return d.getTime();
+  }
+  return start.getTime() - leadMinutes(lead) * 60000;
+}
+
+/** How late a custom reminder may still be shown (same idea as the built-in ones). */
+export function customGraceMs(minutes) {
+  return minutes <= 15 ? 10 * 60000 : minutes <= 180 ? 20 * 60000 : 6 * 3600000;
+}
+
 /** Short "Thursday, 3 December · 9:00 AM – 11:00 AM · Hall A" description. */
 export function describeExam(entry) {
   const t = entry.time ? `${clock(entry.time)}${entry.endTime ? ' – ' + clock(entry.endTime) : ''}` : '';
@@ -159,19 +245,36 @@ function buildReminder(lead, entry, next) {
  * The complete schedule of automatic exam reminders.
  * @param {Array<object>} entries  timetable entries (only `enabled` ones are used)
  * @param {Record<string,boolean>} [leads]  which reminder types are switched on (see EXAM_LEADS)
- * @returns {Array<{key:string, at:number, kind:string, entryId:string, title:string, body:string}>} sorted by time
+ * @param {Array<object>} [customLeads]  the student's own lead times (see normalizeCustomLeads); only `enabled` ones count
+ * @returns {Array<{key:string, at:number, kind:string, entryId:string, title:string, body:string, graceMs?:number}>} sorted by time
  *
- * `key` is unique and stable ("ex:<entryId>:<lead>") - the app stores fired keys so
- * a reminder never rings twice, even after restoring a backup.
+ * `key` is unique and stable ("ex:<entryId>:<lead>", or "ex:<entryId>:c<minutes>" for a custom lead) -
+ * the app stores fired keys so a reminder never rings twice, even after restoring a backup.
+ * A custom reminder is left out when a reminder for the same exam already rings at the same moment.
  */
-export function examReminderPlan(entries, leads = defaultExamLeads()) {
+export function examReminderPlan(entries, leads = defaultExamLeads(), customLeads = []) {
   const list = enabledSorted(entries);
+  const custom = normalizeCustomLeads(customLeads).filter((l) => l.enabled);
   const out = [];
   list.forEach((entry, i) => {
+    const taken = new Set();
     for (const { key } of EXAM_LEADS) {
       if (key === 'over' || leads[key] === false) continue;
       const r = buildReminder(key, entry, list[i + 1] || null);
-      if (r) out.push({ key: `ex:${entry.id}:${key}`, kind: key, entryId: entry.id, ...r });
+      if (r) { out.push({ key: `ex:${entry.id}:${key}`, kind: key, entryId: entry.id, ...r }); taken.add(r.at); }
+    }
+    const { start } = examWindow(entry);
+    for (const lead of custom) {
+      const at = customLeadTime(start, lead);
+      if (taken.has(at)) continue;                 // same moment as another reminder for this exam: show it once
+      taken.add(at);
+      const minutes = leadMinutes(lead);
+      const venue = entry.venue ? ` in ${entry.venue}` : '';
+      out.push({
+        key: `ex:${entry.id}:c${minutes}`, kind: 'custom', entryId: entry.id, at, graceMs: customGraceMs(minutes),
+        title: `${entry.title} in ${describeLead(lead).replace(' before', '')}`,
+        body: `${describeExam(entry)}.${entry.time ? ` Starts at ${clock(entry.time)}${venue}.` : ''}`,
+      });
     }
   });
   const done = allOverTime(entries);
@@ -184,4 +287,37 @@ export function examReminderPlan(entries, leads = defaultExamLeads()) {
     });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/* ------------------------------------------------------------------ */
+/* Deciding what rings now                                             */
+/* ------------------------------------------------------------------ */
+
+/** How late (after its time) a built-in reminder may still be shown. Older ones are skipped silently. */
+const BUILTIN_GRACE_MS = { w1: 6 * 3600000, d3: 6 * 3600000, d1: 6 * 3600000, h3: 20 * 60000, h1: 20 * 60000, m15: 10 * 60000, start: 10 * 60000, end: 6 * 3600000, over: 6 * 3600000 };
+export const reminderGraceMs = (item) => item.graceMs ?? BUILTIN_GRACE_MS[item.kind] ?? 3600000;
+
+/**
+ * Which reminders in the plan have come due and not been handled yet?
+ * `show` = ring now; `skip` = too late to be useful, just remember them so they never ring later.
+ * @param {Record<string,number>} fired  keys already handled
+ */
+export function dueReminders(plan, fired, now = Date.now()) {
+  const show = [], skip = [];
+  for (const item of plan) {
+    if (fired[item.key] || item.at > now) continue;
+    (now - item.at <= reminderGraceMs(item) ? show : skip).push(item);
+  }
+  return { show, skip };
+}
+
+/**
+ * Used when the reminder SETTINGS change: remember every reminder whose time has already passed,
+ * so switching one on, adding or editing a lead time never makes an old reminder ring now.
+ * Reminders still in the future are untouched. Changes `fired` in place; returns how many were added.
+ */
+export function settlePastReminders(plan, fired, now = Date.now()) {
+  let added = 0;
+  for (const item of plan) if (item.at <= now && !fired[item.key]) { fired[item.key] = now; added++; }
+  return added;
 }

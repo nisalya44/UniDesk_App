@@ -2,7 +2,7 @@ import { createBackup, readBackup } from './backup.js';
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
 import { readPdfDocument } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
-import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads } from './exam-rules.js';
+import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
 import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -864,7 +864,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
        state.alarms          [{ id, title, time, date, repeat[], enabled, note }]
        state.alertLog        the last 50 alerts (newest first)
        state.settings.alarm        { sound, volume, customName }
-       state.settings.examRem      { enabled, sound, leads{} }
+       state.settings.examRem      { enabled, sound, leads{}, customLeads[{id,amount,unit,enabled}] }
+                                   (customLeads = how EARLY to remind; the alarm sound has its own settings above)
        state.settings.alertFired   keys of alerts already shown (so none repeat)
        state.settings.alarmSnooze  { alarmId: timestamp } snoozed alarms
        IndexedDB blobs       'timetable-pdf' (the PDF) and 'alarm-sound' (the
@@ -888,7 +889,23 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   /* ---------- tiny accessors with safe defaults ---------- */
   const ttEntries = () => state.examTimetable?.entries || [];
   const getAlarmCfg = () => ({ sound: 'chime', volume: 0.8, customName: '', ...(state.settings.alarm || {}) });
-  const getExamRem = () => ({ enabled: true, sound: true, ...(state.settings.examRem || {}), leads: { ...defaultExamLeads(), ...(state.settings.examRem?.leads || {}) } });
+  const getExamRem = () => { const raw = state.settings.examRem || {}; return { enabled: true, sound: true, ...raw, leads: { ...defaultExamLeads(), ...(raw.leads || {}) }, customLeads: normalizeCustomLeads(raw.customLeads) }; };
+  /** Every automatic exam reminder for the current timetable and reminder settings. */
+  const examPlanNow = (R = getExamRem()) => examReminderPlan(ttEntries(), R.leads, R.customLeads);
+  /** Keep the "already shown" list small (newest 400 entries). */
+  const pruneFired = (fired) => { const keys = Object.keys(fired); if (keys.length > 400) keys.sort((a, b) => fired[a] - fired[b]).slice(0, keys.length - 400).forEach((k) => delete fired[k]); };
+  /**
+   * Call after ANY change to the exam reminder settings. The upcoming list is always recalculated from the
+   * settings, so the only thing to do here is make sure a reminder whose time has ALREADY passed does not
+   * ring just because it was switched on, added or edited a moment ago. Upcoming ones stay untouched.
+   */
+  function settleExamReminders() {
+    const fired = (state.settings.alertFired = state.settings.alertFired || {});
+    settlePastReminders(examPlanNow(), fired, Date.now());
+    pruneFired(fired);
+  }
+  /** Save a change to the exam reminder settings, then recalculate. */
+  function updateExamRem(patch) { state.settings.examRem = { ...getExamRem(), ...patch }; settleExamReminders(); save(); render(); }
   const clock12 = (hhmm) => (hhmm ? new Date(`2000-01-01T${hhmm}:00`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '—');
   const bytesText = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
   const stamp = (ms) => new Date(ms).toLocaleString('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -1365,7 +1382,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const cfg = getAlarmCfg(), ex = getExamRem(), perm = 'Notification' in window ? Notification.permission : 'unsupported';
     const alarms = [...(state.alarms || [])].sort((a, b) => a.time.localeCompare(b.time));
     const enabledExams = ttEntries().filter((e) => e.enabled);
-    const upcoming = examReminderPlan(ttEntries(), ex.leads).filter((p) => p.at > Date.now());
+    const upcoming = examPlanNow(ex).filter((p) => p.at > Date.now());
     const sounds = [...SOUND_NAMES, ...(cfg.customName ? [['custom', cfg.customName]] : [])];
     return `<div class="rm-page">${renderHeading('NEVER MISS A THING', 'Notifications & Reminders', 'Set alarms, choose your alert sound and let UniDesk remind you before every exam.', `<button class="button button-primary" data-al-new>${svgi('plus', 16)} New reminder</button>`)}
     <div class="st-grid">
@@ -1385,11 +1402,39 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         <label class="st-row"><span class="st-txt"><strong>Automatic exam reminders</strong><small>Turn every exam reminder on or off at once</small></span><input type="checkbox" class="switch" data-exrem-enabled ${ex.enabled ? 'checked' : ''}></label>
         <label class="st-row"><span class="st-txt"><strong>Play the alarm sound</strong><small>Sound with each exam reminder</small></span><input type="checkbox" class="switch" data-exrem-sound ${ex.sound ? 'checked' : ''}></label>
         <h4 class="st-sub">Remind me</h4><div class="seg multi lead-chips">${EXAM_LEADS.map((l) => `<button type="button" class="${ex.leads[l.key] ? 'on' : ''}" data-exrem-lead="${l.key}" title="${esc(l.hint)}">${esc(l.label)}</button>`).join('')}</div>
+        <h4 class="st-sub">Your own times <small>(${ex.customLeads.length} of ${MAX_CUSTOM_LEADS})</small></h4>
+        <p class="st-note" style="margin:0 0 12px">Add any time before the exam start, for example 45 minutes, 2 hours or 10 days. This only decides <b>when</b> you are reminded — the alarm sound is chosen above.</p>
+        <div class="al-list">${ex.customLeads.map((l) => `<div class="al-row ${l.enabled ? '' : 'off'}"><div class="al-main"><strong>${esc(describeLead(l))}</strong><small>${l.enabled ? 'On' : 'Off'}</small></div>
+          <input type="checkbox" class="switch" data-exlead-toggle="${esc(l.id)}" ${l.enabled ? 'checked' : ''} aria-label="Turn ${esc(describeLead(l))} on or off">
+          <button class="icon-btn" data-exlead-edit="${esc(l.id)}" aria-label="Edit ${esc(describeLead(l))}">${svgi('edit', 17)}</button><button class="icon-btn" data-exlead-del="${esc(l.id)}" aria-label="Delete ${esc(describeLead(l))}">${svgi('trash', 17)}</button></div>`).join('') || '<p class="p-hint">No custom times yet.</p>'}</div>
+        <div class="row-btns" style="margin-top:12px"><button class="button button-secondary" data-exlead-new ${ex.customLeads.length >= MAX_CUSTOM_LEADS ? 'disabled' : ''}>${svgi('plus', 16)} Add a time</button></div>
         <h4 class="st-sub">Coming up ${upcoming.length ? `<small>(${upcoming.length} scheduled)</small>` : ''}</h4>
         ${enabledExams.length ? (ex.enabled ? `<div class="plan-list">${upcoming.slice(0, 12).map((p) => `<div class="plan-row"><span class="plan-when">${stamp(p.at)}</span><div><strong>${esc(p.title)}</strong><small>${esc(p.body)}</small></div></div>`).join('') || '<p class="p-hint">All reminders for your switched-on exams have already passed.</p>'}${upcoming.length > 12 ? `<p class="p-hint">+ ${upcoming.length - 12} more later</p>` : ''}</div>` : '<p class="p-hint">Automatic exam reminders are switched off.</p>') : `<p class="p-hint">No exam is switched on yet. <button class="text-link" data-goto-timetable>Open the exam timetable ↗</button></p>`}</section>
       <section class="st-card wide"><div class="st-card-head"><h3>Recent alerts</h3>${(state.alertLog || []).length ? '<button class="button button-quiet" data-log-clear>Clear</button>' : ''}</div>
         <div class="log-list">${(state.alertLog || []).slice(0, 12).map((a) => `<div class="log-row ${esc(a.kind)}"><span class="log-dot"></span><div><strong>${esc(a.title)}</strong><small>${esc(a.body || '')}</small></div><time>${stamp(a.at)}</time></div>`).join('') || '<p class="p-hint">Alerts that ring will be listed here.</p>'}</div></section>
     </div></div>`;
+  }
+
+  /** Add / edit one custom exam reminder time. */
+  function openLeadForm(id) {
+    const R = getExamRem(), cur = id ? R.customLeads.find((l) => l.id === id) : null;
+    if (id && !cur) return;
+    const v = cur || { amount: 2, unit: 'hour' };
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>${cur ? 'Edit reminder time' : 'Add a reminder time'}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div>
+      <form id="leadForm"><div class="modal-body"><div class="form-grid">
+        <div class="form-field"><label for="leadAmount">How long before the exam? *</label><input id="leadAmount" type="number" name="amount" min="1" step="1" required value="${esc(v.amount)}"></div>
+        <div class="form-field"><label for="leadUnit">Unit</label><select id="leadUnit" name="unit">${['minute', 'hour', 'day', 'week'].map((u) => `<option value="${u}" ${v.unit === u ? 'selected' : ''}>${u}s</option>`).join('')}</select></div>
+        <p class="st-note full" style="margin:0">UniDesk reminds you this long before each exam you have switched on. Up to 12 weeks.</p></div></div>
+        <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">${cur ? 'Save' : 'Add reminder time'}</button></div></form></div>`);
+    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
+    $('#leadForm').onsubmit = (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.currentTarget).entries());
+      const res = validateCustomLead({ amount: f.amount, unit: f.unit }, R.customLeads, id);
+      if (!res.ok) { toast(res.error, 'error'); return; }
+      const customLeads = cur ? R.customLeads.map((l) => (l.id === id ? { ...l, ...res.lead } : l)) : [...R.customLeads, { id: uid(), ...res.lead, enabled: true }];
+      closeModal(); updateExamRem({ customLeads }); toast(cur ? 'Reminder time updated' : 'Reminder time added');
+    };
   }
 
   /** New / edit alarm form. */
@@ -1444,7 +1489,10 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if (c('[data-snd-remove]')) { removeAlarmSound(); return; }
     if (c('[data-snd-drop]') || (c('[data-sound-drop]') && !e.target.closest('input'))) { e.preventDefault(); $('#alarmSoundInput').click(); return; }
     if (c('[data-notif-test]')) { fireAlert({ key: 'test-notif', title: 'UniDesk test notification', body: 'Desktop notifications are working.', kind: 'exam' }); return; }
-    if ((el = c('[data-exrem-lead]'))) { const R = getExamRem(); state.settings.examRem = { ...R, leads: { ...R.leads, [el.dataset.exremLead]: !R.leads[el.dataset.exremLead] } }; save(); render(); return; }
+    if ((el = c('[data-exrem-lead]'))) { const R = getExamRem(); updateExamRem({ leads: { ...R.leads, [el.dataset.exremLead]: !R.leads[el.dataset.exremLead] } }); return; }
+    if (c('[data-exlead-new]')) { openLeadForm(null); return; }
+    if ((el = c('[data-exlead-edit]'))) { openLeadForm(el.dataset.exleadEdit); return; }
+    if ((el = c('[data-exlead-del]'))) { const R = getExamRem(); updateExamRem({ customLeads: R.customLeads.filter((l) => l.id !== el.dataset.exleadDel) }); toast('Reminder time deleted'); return; }
     if (c('[data-goto-timetable]')) { examTab = 'Timetable'; setPage('exams'); return; }
     if (c('[data-log-clear]')) { state.alertLog = []; save(); render(); return; }
   });
@@ -1452,7 +1500,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const t = e.target;
     if (t.matches('[data-al-toggle]')) { const a = state.alarms.find((x) => x.id === t.dataset.alToggle); if (a) { a.enabled = t.checked; if (t.checked && a.date && new Date(`${a.date}T${a.time}:00`) < new Date()) { const d = new Date(); const [h, m] = a.time.split(':').map(Number); if (new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) <= d) d.setDate(d.getDate() + 1); a.date = localISO(d); } save(); render(); } }
     else if (t.matches('[data-rem-desktop]')) { if (t.checked) enableDesktop().then(() => render()); else { state.settings.reminders = { ...getRem(), desktop: false }; save(); render(); } }
-    else if (t.matches('[data-exrem-enabled]')) { state.settings.examRem = { ...getExamRem(), enabled: t.checked }; save(); render(); }
+    else if (t.matches('[data-exrem-enabled]')) updateExamRem({ enabled: t.checked });
+    else if (t.matches('[data-exlead-toggle]')) { const R = getExamRem(); updateExamRem({ customLeads: R.customLeads.map((l) => (l.id === t.dataset.exleadToggle ? { ...l, enabled: t.checked } : l)) }); }
     else if (t.matches('[data-exrem-sound]')) { state.settings.examRem = { ...getExamRem(), sound: t.checked }; save(); }
   });
   $('#pageContent').addEventListener('input', (e) => {
@@ -1467,8 +1516,6 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
      6. THE SCHEDULER - runs every 15 seconds while UniDesk is open
      ===================================================================== */
 
-  /** How late (after its time) a reminder may still be shown. Older ones are skipped silently. */
-  const ALERT_GRACE = { w1: 6 * 36e5, d3: 6 * 36e5, d1: 6 * 36e5, h3: 20 * 6e4, h1: 20 * 6e4, m15: 10 * 6e4, start: 10 * 6e4, end: 6 * 36e5, over: 6 * 36e5 };
 
   function alertTick() {
     const now = Date.now(), s = state.settings;
@@ -1490,17 +1537,14 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     // --- B. automatic exam reminders ------------------------------------
     const R = getExamRem();
     if (R.enabled) {
-      for (const item of examReminderPlan(ttEntries(), R.leads)) {
-        if (fired[item.key] || item.at > now) continue;
-        fired[item.key] = now; dirty = true;                         // remember it either way: never ring twice
-        if (now - item.at <= (ALERT_GRACE[item.kind] ?? 36e5)) fireAlert({ key: item.key, title: item.title, body: item.body, kind: 'exam' });
-      }
+      const { show, skip } = dueReminders(examPlanNow(R), fired, now);
+      for (const item of [...skip, ...show]) { fired[item.key] = now; dirty = true; }   // remember every one: never ring twice
+      for (const item of show) fireAlert({ key: item.key, title: item.title, body: item.body, kind: 'exam' });
     }
 
     if (dirty) {
       // keep the "already shown" list small (newest 400 entries)
-      const keys = Object.keys(fired);
-      if (keys.length > 400) keys.sort((a, b) => fired[a] - fired[b]).slice(0, keys.length - 400).forEach((k) => delete fired[k]);
+      pruneFired(fired);
       save();
       if (page === 'reminders' || page === 'exams') render();
     }
