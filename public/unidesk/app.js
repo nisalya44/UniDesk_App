@@ -397,7 +397,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     try{
       const s=await driveApi.status();
       const button=(id,label,kind='secondary')=>`<button class="button button-${kind}" id="${id}">${label}</button>`;
-      box.innerHTML=`<div class="setting-actions">${s.connected?button('driveBackup','Back up to Drive','primary')+button('driveRestore','Restore from Drive'):s.configured?button('driveConnect','Connect Google Drive','primary'):button('driveSetup','Add Google client file','primary')+'<input type="file" id="driveClient" accept=".json" hidden>'}${s.configured?button('driveOff',s.connected?'Disconnect':'Remove setup','quiet'):''}</div>`;
+      box.innerHTML=`<div class="setting-actions">${s.connected?button('driveBackup','Back up to Drive','primary')+button('driveRestore','Restore from Drive'):s.configured?button('driveConnect','Connect Google Drive','primary'):button('driveSetup','Add Google client file','primary')+'<input type="file" id="driveClient" accept=".json" hidden>'}${s.connected||(s.configured&&!s.builtin)?button('driveOff',s.connected?'Disconnect':'Remove setup','quiet'):''}</div>`;
       const on=(id,fn)=>{const b=$('#'+id,box);if(b)b.onclick=async()=>{b.disabled=true;try{await fn();}catch(error){fail(error);}b.disabled=false;};};
       on('driveSetup',()=>$('#driveClient').click());
       if($('#driveClient'))$('#driveClient').onchange=async e=>{try{await driveApi.setup(await e.target.files[0].text());bindDrive();}catch(error){fail(error);}};

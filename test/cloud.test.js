@@ -5,6 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDrive } from '../cloud.cjs';
 
+test('a shipped client file means users only need to click Connect', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ud-'));
+  const builtin = path.join(dir, 'google-client.json');
+  fs.writeFileSync(builtin, '{"installed":{"client_id":"id","client_secret":"cs"}}');
+  const drive = createDrive({ file: path.join(dir, 'drive.bin'), builtin });
+  assert.deepEqual(drive.status(), { configured: true, connected: false, builtin: true });
+});
+
 test('PKCE sign-in saves only encrypted data; disconnect removes it', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ud-')), 'drive.bin');
   const flip = b => Buffer.from(b).map(x => x ^ 90); // stand-in for Windows DPAPI

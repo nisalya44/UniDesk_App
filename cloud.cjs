@@ -8,9 +8,20 @@ const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const FILES = 'https://www.googleapis.com/drive/v3/files';
 
-function createDrive({ file, safeStorage, openExternal, fetch = globalThis.fetch, timeout = 180000 }) {
+function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalThis.fetch, timeout = 180000 }) {
   let access = null, connecting = false;
+  const parseClient = json => {
+    const c = JSON.parse(json).installed;
+    if (!c?.client_id || !c?.client_secret) throw new Error('Choose the JSON of an OAuth client of type "Desktop app".');
+    return { client_id: c.client_id, client_secret: c.client_secret };
+  };
+  // google-client.json shipped with the app lets every user connect in one click.
+  const hasBuiltin = () => !!builtin && fs.existsSync(builtin);
   const load = () => {
+    const saved = loadSaved();
+    return saved.client || !hasBuiltin() ? saved : { ...saved, client: parseClient(fs.readFileSync(builtin, 'utf8')) };
+  };
+  const loadSaved = () => {
     if (!fs.existsSync(file)) return {};
     try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(file))); }
     catch { throw new Error('Saved Google sign-in cannot be read. Disconnect and set up again.'); }
@@ -63,12 +74,11 @@ function createDrive({ file, safeStorage, openExternal, fetch = globalThis.fetch
   }
 
   return {
-    status() { const d = load(); return { configured: !!d.client, connected: !!d.refresh }; },
+    status() { const d = load(); return { configured: !!d.client, connected: !!d.refresh, builtin: hasBuiltin() }; },
     setup(json) {
-      const c = JSON.parse(json).installed;
-      if (!c?.client_id || !c?.client_secret) throw new Error('Choose the JSON of an OAuth client of type "Desktop app".');
+      const client = parseClient(json);
       access = null;
-      store({ client: { client_id: c.client_id, client_secret: c.client_secret } });
+      store({ client });
     },
     async connect() {
       const { client } = load();

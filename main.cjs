@@ -50,7 +50,7 @@ else {
       }
     }
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications'));
-    const drive = createDrive({ file: path.join(app.getPath('userData'), 'google-drive.bin'), safeStorage, openExternal: url => shell.openExternal(url) });
+    const drive = createDrive({ file: path.join(app.getPath('userData'), 'google-drive.bin'), builtin: path.join(__dirname, 'google-client.json'), safeStorage, openExternal: url => shell.openExternal(url) });
     ipcMain.handle('drive', async (event, action, ...args) => {
       try {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !Object.hasOwn(drive, action)) throw new Error('Request blocked.');
