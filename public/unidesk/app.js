@@ -16,7 +16,7 @@ import { ACTIVITY_SECTIONS, normalizeActivityCfg, activityChannels, createDedupe
 import { MAX_TAGS, classifyFile, parseOnlineUrl, normalizeTags, cleanFields, makeLocalItem, makeOnlineItem, filterMedia, tagCounts, fitSize, formatSize, formatDuration, defaultTitle, defaultLinkTitle, mediaBlobIds, thumbBlobId, totalLocalBytes, PROVIDER_LABEL, SUPPORTED_LINKS_HINT, THUMB_MAX, THUMB_QUALITY, VIDEO_THUMB_TIMEOUT_MS, markLargeForBackup, BACKUP_MEDIA_MAX } from './media-rules.js'; // Media Library
 import { UNDO_BULK_LIMIT, UNDO_GESTURE_MS, snapshotOf, diffSnapshots, applyChanges, labelFor, createUndoManager, shortcutAction, isEditableTarget } from './undo-rules.js'; // Undo / Redo
 import { HISTORY_RENDER_MAX, makeEntry, normalizeHistory, addEntry, removeEntry, filterHistory, groupByDay, sectionLabel } from './history-rules.js'; // History page
-import { mountMediaPlayer } from './media-player.js';                              // Media Library video / audio player
+import { openPlayer } from './player/player.js';                                       // Media Library video / audio player
 import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
@@ -1841,32 +1841,36 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     };
   }
 
+  /** A playable address for one item, or null when the file is gone. */
+  async function mediaSource(m) {
+    if (m.source === 'online') return { url: m.url, online: true };
+    const stored = m.source === 'file' ? m.file : await getBlob(m.id);
+    if (!stored) return null;
+    const blob = stored.type ? stored : new Blob([stored], { type: m.mime });
+    return { url: URL.createObjectURL(blob), blob, revoke: true };
+  }
   async function mediaOpen(id) {
     const m = mediaList().find((x) => x.id === id); if (!m) return;
     if (m.provider === 'youtube' || m.provider === 'vimeo') { window.open(m.url, '_blank', 'noopener,noreferrer'); toast('Opening in your browser'); return; }
+    if (m.type === 'video' || m.type === 'audio') {
+      const playable = (x) => (x.type === 'video' || x.type === 'audio') && x.provider !== 'youtube' && x.provider !== 'vimeo';
+      // The playlist is what the Media Library is showing; the chosen item is always in it.
+      let items = mediaFiltered().filter(playable);
+      if (!items.some((x) => x.id === m.id)) items = [m, ...items];
+      openPlayer({ items, id: m.id, loadSource: mediaSource, desktop: window.parent.unideskPlayer || window.unideskPlayer || null });
+      return;
+    }
     let src = m.url, revoke = null;
     if (m.source === 'local') {
       try {
-        const blob = await getBlob(m.id);
-        if (!blob) { toast(m.outsideBackup ? 'This large file was not included in the backup. Add it again from your PC.' : 'This file is not available on this computer any more.', 'error'); return; }
-        src = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: m.mime })); revoke = src;
+        const source = await mediaSource(m);
+        if (!source) { toast(m.outsideBackup ? 'This large file was not included in the backup. Add it again from your PC.' : 'This file is not available on this computer any more.', 'error'); return; }
+        src = revoke = source.url;
       } catch (e) { toast('Could not open this file.', 'error'); return; }
     }
-    const playable = m.type === 'video' || m.type === 'audio';
-    const view = playable ? '<div data-media-player></div>' : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
+    const view = `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
     showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>${esc(m.title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body" style="text-align:center">${view}${m.caption ? `<p style="margin:12px 0 0;color:var(--bright)">${esc(m.caption)}</p>` : ''}${(m.tags || []).length ? `<div class="media-tags" style="justify-content:center;margin-top:8px">${m.tags.map((t) => `<span class="media-tag">#${esc(t)}</span>`).join('')}</div>` : ''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Close</button></div></div>`);
-    $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
-    const host = $('#modalRoot [data-media-player]');
-    const player = host && mountMediaPlayer(host, { src, type: m.type, title: m.title, fileName: m.fileName, online: m.source === 'online', revokeSrc: !!revoke, notify: (text) => toast(text, 'error') });
-    // Release on any way out: Close, ×, Escape, or another dialog replacing this one.
-    const shown = $('#modalRoot').firstElementChild;
-    const watch = new MutationObserver(() => {
-      if (shown.isConnected) return;
-      watch.disconnect();
-      if (player) player.destroy(); else if (revoke) URL.revokeObjectURL(revoke);
-    });
-    watch.observe($('#modalRoot'), { childList: true });
-    if (player) setTimeout(() => $('.mp', host)?.focus(), 80);   // after showModal's own focus
+    $$('[data-close-modal]').forEach((b) => (b.onclick = () => { closeModal(); if (revoke) URL.revokeObjectURL(revoke); }));
   }
 
   document.addEventListener('error', (e) => { if (e.target?.matches?.('img[data-media-img]')) e.target.remove(); }, true);   // broken online thumbnail: keep the placeholder

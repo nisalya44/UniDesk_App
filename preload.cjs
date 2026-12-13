@@ -19,3 +19,12 @@ contextBridge.exposeInMainWorld('unideskBackground', Object.fromEntries(['status
   if (reply.error) throw new Error(reply.error);
   return reply.value;
 }])));
+
+contextBridge.exposeInMainWorld('unideskPlayer', {
+  setAlwaysOnTop: on => ipcRenderer.invoke('player:on-top', on === true),
+  onHidden: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('window-hidden', listener);
+    return () => ipcRenderer.removeListener('window-hidden', listener);
+  },
+});

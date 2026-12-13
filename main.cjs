@@ -30,7 +30,7 @@ const server = http.createServer((req, res) => {
 });
 
 function createWindow() {
-  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, preload: path.join(__dirname, 'preload.cjs') } });
+  const win = new BrowserWindow({ width: 1380, height: 900, minWidth: 800, minHeight: 600, title: 'UniDesk', icon: ICON, autoHideMenuBar: true, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, enableBlinkFeatures: 'AudioVideoTracks', preload: path.join(__dirname, 'preload.cjs') } });
   win.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== ORIGIN) { event.preventDefault(); if (/^https?:/.test(url)) void shell.openExternal(url); }
   });
@@ -41,6 +41,8 @@ function createWindow() {
   });
   mainWindow = win;
   win.on('close', event => background.onClose(event));
+  // The media player can pause itself when the window is out of sight.
+  for (const name of ['minimize', 'hide']) win.on(name, () => win.webContents.send('window-hidden'));
   win.on('closed', () => { mainWindow = null; app.quit(); });
   // Windows shutting down or signing out must not be blocked by the tray.
   win.on('query-session-end', () => background.allowQuit());
@@ -61,7 +63,7 @@ else {
         if (fs.existsSync(shortcut)) shell.writeShortcutLink(shortcut, 'update', { appUserModelId: 'UniDesk', icon: process.execPath, iconIndex: 0 });
       }
     }
-    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'notifications' || permission === 'fullscreen'));
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(['notifications', 'fullscreen', 'speaker-selection'].includes(permission)));
     const drive = createDrive({ file: path.join(app.getPath('userData'), 'google-drive.bin'), builtin: path.join(__dirname, 'google-client.json'), safeStorage, openExternal: url => shell.openExternal(url) });
     ipcMain.handle('drive', async (event, action, ...args) => {
       try {
@@ -84,6 +86,11 @@ else {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
         return { value: background[action](on) };
       } catch (error) { return { error: error.message }; }
+    });
+    ipcMain.handle('player:on-top', (event, on) => {
+      if (new URL(event.senderFrame.url).origin !== ORIGIN || !mainWindow) return false;
+      mainWindow.setAlwaysOnTop(on === true);
+      return mainWindow.isAlwaysOnTop();
     });
     server.once('error', () => { dialog.showErrorBox('UniDesk', 'UniDesk could not start because its local port is already in use. Close other running copies and try again.'); app.quit(); });
     server.listen(PORT, '127.0.0.1', createWindow);
