@@ -1105,3 +1105,26 @@ body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-st
 .pp-tabs .seg{max-width:100%}
 .pp-tabs .seg button small{margin-left:6px;padding:1px 8px;border-radius:99px;background:color-mix(in srgb,currentColor 16%,transparent);font-size:12px;font-weight:700}
 .pp-tabs .seg{animation:none}
+
+/* Reminder audio editor */
+.ae{display:grid;gap:10px;min-width:0;padding-top:14px;border-top:1px solid var(--line)}
+.ae [hidden]{display:none!important}
+.ae-pick{display:flex;gap:8px}
+.ae-pick select{flex:1;min-width:0}
+.ae-wave{border:1px solid var(--line);border-radius:12px;background:var(--surface-3);padding:6px 8px;color:var(--dim)}
+.ae-wave canvas{display:block;width:100%;height:72px}
+.ae .ae-slide{display:flex;align-items:center;gap:10px;margin-top:8px}
+.ae-slide>span{width:36px;flex:none}
+.ae .ae-slide input[type=range]{flex:1;min-width:0;padding:0}
+.ae .ae-slide .ae-time{width:88px;flex:none;text-align:center;font-variant-numeric:tabular-nums}
+.ae-len,.ae-warn{margin:0;font-size:13px;color:var(--dim)}
+.ae-warn{color:var(--warn)}
+.ae-row{display:flex;gap:8px;flex-wrap:wrap}
+.ae-play{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ae-play>div{display:grid;gap:6px;align-content:start}
+.ae .ae-slide input[type=range]{border:0;padding:0;box-shadow:none;min-height:0;height:6px;border-radius:99px;background:var(--line-strong)}
+#alarmForm .form-field[hidden]{display:none}
+.ae-card{margin-top:14px}
+.ae-card label{font-size:14px;font-weight:600;color:var(--soft)}
+.ae-card select,.ae-card input:not([type=range]){height:42px;padding:0 12px;border-radius:11px;border:1px solid var(--line-strong);background:var(--surface);color:var(--bright);min-width:0;width:100%}
+.ae-card .ae-slide .ae-time{width:88px}

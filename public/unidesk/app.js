@@ -4,6 +4,8 @@ import { readPdfDocument } from './pdf-reader.js';                              
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
 import { examStatus, examWindow, timetablePhase, examReminderPlan, describeExam, EXAM_LEADS, defaultExamLeads, normalizeCustomLeads, validateCustomLead, dueReminders, settlePastReminders, describeLead, leadMinutes, MAX_CUSTOM_LEADS } from './exam-rules.js';
 import { nextAlarmAt, dueAlarm, describeRepeat, localISO } from './alarm-rules.js'; // alarm clock rules
+import { resolveAudio, playPlan, describeAudio } from './alarm-audio.js';          // per-reminder audio rules
+import { mountAudioEditor, decodeAudio, playSection, MAX_TRACK_BYTES } from './audio-editor.js';
 import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearCompletedLessons, timerPhase, smartDistribute, studyStreak } from './study-rules.js';
 (() => {
   'use strict';
@@ -60,7 +62,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function navigateSemester(year,semester){page=`semester-${year}-${semester}`;currentModuleId=null;render();closeSidebar();}
   function pageTitle(){if(page==='overview')return'Overview';if(page==='module')return moduleName(currentModuleId);if(page.startsWith('semester-')){const [,y,s]=page.split('-');return `${years[Number(y)-1]} · Semester ${s}`;}return ({assignments:'Assignments',notes:'My Notes',files:'Resources & Files',timetable:'Timetable',calendar:'Calendar',exams:'Exams & Results',planner:'Study Planner',settings:'Settings',profile:'My Profile',countdowns:'Countdowns',reminders:'Notifications & Reminders'})[page]||'Overview';}
   function renderTree(){const root=$('#academicTree');root.innerHTML=years.map((year,i)=>{const y=i+1,mods=activeModules().filter(m=>m.year===y),isOpen=openedYears.has(String(y));return `<div class="year-node"><button class="year-toggle ${isOpen?'open':''}" data-year-toggle="${y}" data-tip="${year} · ${mods.length} module${mods.length===1?'':'s'}"><span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span><span class="year-dot" style="--year-color:${yearColors[i]}"></span><span>${year}</span><span class="year-count">${mods.length}</span></button><div class="semester-list ${isOpen?'open':''}">${[1,2].map(s=>{const key=`${y}-${s}`,sm=mods.filter(m=>m.semester===s),semOpen=openedSemesters.has(key);return `<div><button class="semester-toggle" data-sem-toggle="${key}"><span>◦</span> Semester ${s}<span class="year-count">${sm.length}</span><span class="sem-arrow">${semOpen?'⌄':'›'}</span></button><div class="module-links ${semOpen?'open':''}">${sm.map(m=>`<button class="module-link ${page==='module'&&currentModuleId===m.id?'active':''}" data-open-module="${m.id}" title="${esc(m.name)}">${esc(m.name)}<span class="module-mini-code">${esc(m.code||'MODULE CODE NEEDED')}</span></button>`).join('')||`<button class="module-link" data-add-module="${y}-${s}">＋ Add module</button>`}</div></div>`}).join('')}</div></div>`}).join('');}
-  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
+  function render(){pushNav();renderTree();$('#breadcrumbCurrent').textContent=pageTitle();$('#assignmentNavCount').textContent=pendingAssignments().length;$$('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const root=$('#pageContent');switch(page){case'overview':root.innerHTML=renderOverview();break;case'module':root.innerHTML=renderModule();break;case'assignments':root.innerHTML=renderAssignments();break;case'notes':root.innerHTML=renderNotes();break;case'files':root.innerHTML=renderFiles();break;case'timetable':root.innerHTML=renderTimetable();break;case'calendar':root.innerHTML=renderCalendar();break;case'exams':root.innerHTML=renderExams();break;case'planner':root.innerHTML=renderPlanner();break;case'settings':root.innerHTML=renderSettings();break;case'profile':root.innerHTML=renderProfile();break;case'countdowns':root.innerHTML=renderCountdowns();break;case'reminders':root.innerHTML=renderReminders();mountCardAudio();break;default:if(page.startsWith('semester-'))root.innerHTML=renderSemester();else root.innerHTML=renderOverview();}bindPageActions();enhancePage();updateNavBtns();}
   function renderHeading(eyebrow,title,subtitle,actions=''){return `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;}
   function moduleCard(m,full=false){const tint=`${m.color}22`;return `<article class="${full?'module-list-card':'module-card'}" data-open-module="${m.id}" tabindex="0" role="button" style="--module-color:${m.color};--module-tint:${tint}"><div class="module-card-top"><span class="module-symbol">${iconSvg(m.icon)}</span><span class="more-dot">↗</span></div><h3>${esc(m.name)}</h3><p>${esc(m.code||'Module code not added')}</p>${full?`<div class="module-tags"><span class="tag">${yearPath(m.year,m.semester)}</span><span class="tag">Personal workspace</span></div><div class="module-card-actions"><button class="button button-quiet" data-edit-module="${m.id}" onclick="event.stopPropagation()">Edit details</button></div>`:`<div class="module-card-foot"><span>Year ${m.year} · Sem ${m.semester}</span><span>Open ↗</span></div>`}</article>`;}
   function emptyState(title,copy,button=''){return `<div class="empty-state"><div class="empty-symbol">✧</div><strong>${title}</strong><p>${copy}</p>${button}</div>`;}
@@ -953,7 +955,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
    * @param {string}  [o.sound]   override: a built-in name or 'custom' (default = the saved setting)
    * @param {number}  [o.volume]  override volume 0..1
    */
-  async function startSound({ loop = false, sound, volume } = {}) {
+  async function startSound({ loop = false, sound, volume, plays, onEnd } = {}) {
     const cfg = getAlarmCfg(), which = sound || cfg.sound, vol = volume ?? cfg.volume;
     const handle = { stopped: false, stop() {} };
     // --- the student's own file ---------------------------------------
@@ -965,8 +967,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         audio.loop = loop; audio.volume = vol;
         let cap = 0;
         handle.stop = () => { handle.stopped = true; clearTimeout(cap); audio.pause(); URL.revokeObjectURL(url); liveSounds.delete(handle); };
-        audio.addEventListener('ended', () => { if (!loop) handle.stop(); });
-        if (!loop) cap = setTimeout(handle.stop, 15000);          // a one-shot never plays longer than 15 s
+        audio.addEventListener('ended', () => { if (!loop) { handle.stop(); onEnd?.(); } });
+        if (!loop) cap = setTimeout(() => { handle.stop(); onEnd?.(); }, 15000);          // a one-shot never plays longer than 15 s
         audio.play().catch(() => { handle.stop(); startSound({ loop, sound: 'chime', volume: vol }); });
         liveSounds.add(handle);
         return handle;
@@ -978,10 +980,11 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const out = ctx.createGain(); out.gain.value = vol; out.connect(ctx.destination);
     const pattern = SOUND_PATTERNS[which] || SOUND_PATTERNS.chime;
     let timer = 0;
+    let left = plays ?? (loop ? Infinity : 1);
     const cycle = () => {
       if (handle.stopped) return;
-      const seconds = pattern(ctx, out, ctx.currentTime + 0.02);
-      timer = setTimeout(loop ? cycle : handle.stop, (seconds + (loop ? 0.5 : 0)) * 1000);
+      const seconds = pattern(ctx, out, ctx.currentTime + 0.02), more = --left > 0;
+      timer = setTimeout(more ? cycle : () => { handle.stop(); onEnd?.(); }, (seconds + (more ? 0.5 : 0)) * 1000);
     };
     handle.stop = () => { handle.stopped = true; clearTimeout(timer); try { out.disconnect(); } catch (e) { /* already gone */ } liveSounds.delete(handle); };
     liveSounds.add(handle);
@@ -989,6 +992,79 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     return handle;
   }
   const stopAllSounds = () => [...liveSounds].forEach((h) => h.stop());
+
+  /* ---------- per-reminder audio ----------
+     Extra tracks live in IndexedDB as 'track-<id>' (so backups include them);
+     state.audioTracks keeps their names. */
+  const audioTracks = () => state.audioTracks || [];
+  const trackBlobId = (key) => (key === 'custom' ? ALARM_BLOB_ID : `track-${key.slice(6)}`);
+  const isFileSound = (key) => key === 'custom' || key.startsWith('track:');
+  function soundChoices() {
+    const cfg = getAlarmCfg();
+    return [{ key: 'default', label: 'App alarm sound (default)' },
+      ...SOUND_NAMES.map(([key, label]) => ({ key, label })),
+      ...(cfg.customName ? [{ key: 'custom', label: cfg.customName, file: true }] : []),
+      ...audioTracks().map((t) => ({ key: `track:${t.id}`, label: t.name, file: true }))];
+  }
+  async function loadSound(key) {
+    const blob = await getBlob(trackBlobId(key));
+    if (!blob) throw new Error('Audio file is missing');
+    return blob;
+  }
+  async function importTrack(file) {
+    if (file.size > MAX_TRACK_BYTES) { toast('That file is larger than 12 MB.', 'error'); return null; }
+    const ctx = getAudioCtx();
+    let buffer;
+    try { buffer = await decodeAudio(ctx, file); } catch (e) { toast('This audio file cannot be played. Try an MP3 or WAV file.', 'error'); return null; }
+    if (buffer.duration > 20 * 60) { toast('Please choose a track shorter than 20 minutes.', 'error'); return null; }
+    const id = uid();
+    try {
+      await putBlob(`track-${id}`, file);
+    } catch (e) { toast('Could not save this file. Storage may be full.', 'error'); return null; }
+    state.audioTracks = [...audioTracks(), { id, name: file.name, size: file.size }];
+    save(); toast(`“${file.name}” added`);
+    return `track:${id}`;
+  }
+  async function removeTrack(key) {
+    await deleteBlob(trackBlobId(key));
+    state.audioTracks = audioTracks().filter((t) => `track:${t.id}` !== key);
+    save(); toast('Track removed. Reminders that used it will ring with Chime.');
+  }
+
+  /** Ring one reminder with its own settings. Returns a handle with .stop() straight away. */
+  function startAlarmSound(alarm) {
+    const cfg = getAlarmCfg(), audio = resolveAudio(alarm.audio, cfg);
+    const { plays, deadline } = playPlan(audio, alarm.time, Date.now());
+    const key = audio.sound;
+    let inner = null, watch = 0;
+    const handle = { stopped: false, stop() { handle.stopped = true; clearInterval(watch); inner?.stop(); liveSounds.delete(handle); } };
+    liveSounds.add(handle);
+    if (deadline) watch = setInterval(() => { if (Date.now() >= deadline) handle.stop(); }, 500);
+    (async () => {
+      let buffer = null;
+      if (isFileSound(key)) {
+        try { buffer = await decodeAudio(getAudioCtx(), await loadSound(key)); }
+        catch (e) { if (!handle.stopped) toast('The reminder sound is missing or unsupported, so Chime is playing.', 'error'); }
+      }
+      if (handle.stopped) return;
+      if (buffer) {
+        inner = playSection(getAudioCtx(), buffer, { start: audio.start, end: audio.end, plays, volume: cfg.volume, onEnd: () => handle.stop() });
+        return;
+      }
+      inner = await startSound({ sound: isFileSound(key) ? 'chime' : key, plays, onEnd: () => handle.stop() });
+      if (handle.stopped) inner.stop();
+    })().catch((e) => { console.warn(e); handle.stop(); });
+    return handle;
+  }
+
+  /** One play of the card's sound and section. Without a chosen section it stops after 15 s. */
+  function playShort(which) {
+    const cfg = getAlarmCfg(), sound = which || cfg.sound;
+    const handle = startAlarmSound({ audio: { ...(sound === cfg.sound ? cfg.audio : {}), sound: sound === cfg.sound ? 'default' : sound, mode: 'once' } });
+    const { start, end } = resolveAudio(null, cfg);
+    if (sound !== cfg.sound || (!start && !end)) setTimeout(() => handle.stop(), 15000);
+    return handle;
+  }
 
   /** Preview button: click once to hear a sound, click again to stop it. */
   let previewHandle = null, previewWhich = '';
@@ -998,10 +1074,15 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     previewHandle = null; previewWhich = '';
     $$('[data-snd-play]').forEach((b) => b.classList.remove('playing'));
     if (wasThis) return;
-    previewHandle = await startSound({ loop: false, sound: which });
+    previewHandle = isFileSound(which) ? playShort(which) : await startSound({ loop: false, sound: which });
     previewWhich = which;
     $$(`[data-snd-play="${which}"]`).forEach((b) => b.classList.add('playing'));
-    setTimeout(() => { if (previewWhich === which) { previewWhich = ''; $$('[data-snd-play]').forEach((b) => b.classList.remove('playing')); } }, 4500);
+    const mine = previewHandle;
+    const watch = setInterval(() => {
+      if (!mine.stopped) return;
+      clearInterval(watch);
+      if (previewHandle === mine) { previewWhich = ''; $$('[data-snd-play]').forEach((b) => b.classList.remove('playing')); }
+    }, 300);
   }
 
   /** Save a sound file the student chose from their device. */
@@ -1061,7 +1142,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     save();
     toast(`🔔 ${title}`);
     osNotify(title, body, key || title, kind === 'alarm');
-    if (kind === 'exam' && getExamRem().sound) startSound({ loop: false });
+    if (kind === 'exam' && getExamRem().sound) playShort();
     updateBell();
     if (page === 'reminders' || page === 'exams') render();           // refresh "next up" texts
   }
@@ -1074,10 +1155,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-label', `Alarm: ${alarm.title}`);
     el.innerHTML = `<div class="alarm-card"><div class="alarm-bell">${svgi('bell', 34)}</div><small>${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</small><h2>${esc(alarm.title)}</h2>${alarm.note ? `<p>${esc(alarm.note)}</p>` : ''}<div class="alarm-actions"><button class="button button-secondary" data-ring-snooze="5">Snooze 5 min</button><button class="button button-secondary" data-ring-snooze="10">Snooze 10 min</button><button class="button button-primary" data-ring-dismiss>Dismiss</button></div></div>`;
     document.body.append(el);
-    startSound({ loop: true }).then((h) => {
-      el._stop = () => { h.stop(); el.remove(); };
-      setTimeout(() => h.stop(), 120000);                              // stop the noise after 2 minutes, window stays
-    });
+    const sound = startAlarmSound(alarm);
+    el._stop = () => { sound.stop(); el.remove(); };
     fireAlert({ key: `ring:${alarm.id}:${Date.now()}`, title: alarm.title, body: alarm.note || 'Your reminder is ringing', kind: 'alarm' });
   }
   document.addEventListener('click', (e) => {
@@ -1087,7 +1166,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       state.settings.alarmSnooze = { ...(state.settings.alarmSnooze || {}), [ring.dataset.alarm]: Date.now() + Number(snooze.dataset.ringSnooze) * 60000 };
       save(); toast(`Snoozed for ${snooze.dataset.ringSnooze} minutes`);
     }
-    if (snooze || e.target.closest('[data-ring-dismiss]')) { ring._stop?.(); ring.remove(); stopAllSounds(); }
+    if (snooze || e.target.closest('[data-ring-dismiss]')) { ring._stop?.(); ring.remove(); }   // only this window's sound
   });
 
   /* =====================================================================
@@ -1373,7 +1452,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function alarmRow(a) {
     const next = nextAlarmAt(a);
     const nextText = !a.enabled ? 'Off' : next ? `Next: ${stamp(next)} (${relText(next - Date.now())})` : 'No upcoming ring';
-    return `<div class="al-row ${a.enabled ? '' : 'off'}"><div class="al-time">${clock12(a.time)}</div><div class="al-main"><strong>${esc(a.title)}</strong><small>${esc(describeRepeat(a))}${a.note ? ' · ' + esc(a.note) : ''}</small><small class="al-next">${nextText}</small></div>
+    return `<div class="al-row ${a.enabled ? '' : 'off'}"><div class="al-time">${clock12(a.time)}</div><div class="al-main"><strong>${esc(a.title)}</strong><small>${esc(describeRepeat(a))}${describeAudio(a.audio) ? ' · ' + esc(describeAudio(a.audio)) : ''}${a.note ? ' · ' + esc(a.note) : ''}</small><small class="al-next">${nextText}</small></div>
       <input type="checkbox" class="switch" data-al-toggle="${a.id}" ${a.enabled ? 'checked' : ''} aria-label="Turn ${esc(a.title)} on or off">
       <button class="icon-btn" data-al-edit="${a.id}" aria-label="Edit">${svgi('edit', 17)}</button><button class="icon-btn" data-al-del="${a.id}" aria-label="Delete">${svgi('trash', 17)}</button></div>`;
   }
@@ -1390,6 +1469,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         <div class="snd-list">${sounds.map(([k, l]) => `<div class="snd-row ${cfg.sound === k ? 'on' : ''}"><button class="snd-pick" data-snd-pick="${k}" aria-pressed="${cfg.sound === k}"><i></i><span class="snd-name" title="${esc(l)}">${esc(l)}</span>${k === 'custom' ? '<em>your sound</em>' : ''}</button><button class="snd-play" data-snd-play="${k}" aria-label="Preview ${esc(l)}">${svgi('play', 16)}<span>Preview</span></button></div>`).join('')}</div>
         <label class="snd-add" data-sound-drop><input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" data-sound-file hidden>${svgi('upload', 20)}<span><strong>${cfg.customName ? 'Choose a different sound' : 'Use a sound from your device'}</strong><small>MP3, WAV, OGG or M4A · up to 12 MB · saved inside your backup</small></span></label>
         ${cfg.customName ? `<div class="row-btns" style="margin-top:10px"><button class="button button-quiet" data-snd-remove>Remove “${esc(cfg.customName.length > 28 ? cfg.customName.slice(0, 26) + '…' : cfg.customName)}”</button></div>` : ''}
+        <div class="ae ae-card" id="cardAudio"></div>
         <div class="st-row pr" style="margin-top:14px"><span class="st-txt"><strong>Volume</strong></span><div class="range-ctl"><input type="range" class="range" min="10" max="100" value="${Math.round(cfg.volume * 100)}" data-snd-volume><b class="range-val">${Math.round(cfg.volume * 100)}%</b></div></div>
         <div class="row-btns" style="margin-top:10px"><button class="button button-secondary" data-al-test>${svgi('bell', 16)} Test alarm</button></div></section>
       <section class="st-card"><h3>Desktop notifications</h3><p>Pop-up alerts from Windows, even when UniDesk is in the background.</p>
@@ -1413,6 +1493,22 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <section class="st-card wide"><div class="st-card-head"><h3>Recent alerts</h3>${(state.alertLog || []).length ? '<button class="button button-quiet" data-log-clear>Clear</button>' : ''}</div>
         <div class="log-list">${(state.alertLog || []).slice(0, 12).map((a) => `<div class="log-row ${esc(a.kind)}"><span class="log-dot"></span><div><strong>${esc(a.title)}</strong><small>${esc(a.body || '')}</small></div><time>${stamp(a.at)}</time></div>`).join('') || '<p class="p-hint">Alerts that ring will be listed here.</p>'}</div></section>
     </div></div>`;
+  }
+
+  /** Trim + play settings on the Alarm sound card. Called after the page is drawn. */
+  function mountCardAudio() {
+    const root = $('#cardAudio'); if (!root) return;
+    const cfg = getAlarmCfg();
+    mountAudioEditor(root, {
+      card: true, esc, value: { ...(cfg.audio || {}), sound: cfg.sound },
+      sounds: () => soundChoices().filter((c) => c.key === cfg.sound),
+      load: loadSound, ctx: getAudioCtx, volume: () => getAlarmCfg().volume,
+      previewBuiltin: (key, onEnd) => startSound({ sound: key, plays: 1, onEnd }),
+      onChange: ({ start, end, mode, count, stopTime, fileName }) => {
+        state.settings.alarm = { ...getAlarmCfg(), audio: { start, end, mode, count, stopTime, fileName } };
+        save();
+      },
+    });
   }
 
   /** Add / edit one custom exam reminder time. */
@@ -1449,10 +1545,15 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         <div class="form-field"><label>Repeat</label><div class="seg" role="group"><button type="button" data-al-mode="once" class="${mode === 'once' ? 'on' : ''}">Once</button><button type="button" data-al-mode="repeat" class="${mode === 'repeat' ? 'on' : ''}">Repeat</button></div></div>
         <div class="form-field full" data-al-once ${mode === 'repeat' ? 'hidden' : ''}><label>Date <small style="color:var(--dim)">(leave empty for the next time this clock time comes)</small></label><input type="date" name="date" value="${esc(v.date)}"></div>
         <div class="form-field full" data-al-days ${mode === 'once' ? 'hidden' : ''}><label>On these days</label><div class="wd-row">${WEEKDAYS.map(([n, l]) => `<label class="wd"><input type="checkbox" name="wd" value="${n}" ${v.repeat.includes(Number(n)) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
-        <div class="form-field full"><label>Note (optional)</label><input name="note" value="${esc(v.note || '')}" placeholder="Shown when the reminder rings"></div></div></div>
+        <div class="form-field full"><label>Note (optional)</label><input name="note" value="${esc(v.note || '')}" placeholder="Shown when the reminder rings"></div><div class="form-field full ae" id="alarmAudio"></div></div></div>
         <div class="modal-foot"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button button-primary" type="submit">${a ? 'Save' : 'Create reminder'}</button></div></form></div>`);
     $$('[data-close-modal]').forEach((b) => (b.onclick = closeModal));
     let chosen = mode;
+    const editor = mountAudioEditor($('#alarmAudio'), {
+      value: a?.audio, esc, sounds: soundChoices, load: loadSound, ctx: getAudioCtx,
+      volume: () => getAlarmCfg().volume, importTrack, removeTrack,
+      previewBuiltin: (key, onEnd) => startSound({ sound: key === 'default' ? undefined : key, plays: 1, onEnd }),
+    });
     $$('[data-al-mode]').forEach((b) => (b.onclick = () => { chosen = b.dataset.alMode; $$('[data-al-mode]').forEach((x) => x.classList.toggle('on', x === b)); $('[data-al-once]').hidden = chosen !== 'once'; $('[data-al-days]').hidden = chosen !== 'repeat'; }));
     $('#alarmForm').onsubmit = (e) => {
       e.preventDefault();
@@ -1464,7 +1565,9 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         // "Once" without a date: the next time this clock time arrives (today if still ahead, otherwise tomorrow).
         date = f.date || (() => { const d = new Date(); const [h, m] = f.time.split(':').map(Number); if (new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) <= d) d.setDate(d.getDate() + 1); return localISO(d); })();
       }
-      const data = { title: f.title.trim(), time: f.time, date, repeat, note: (f.note || '').trim(), enabled: true };
+      const sound = editor.getValue();
+      if (sound.error) { toast(sound.error, 'error'); return; }
+      const data = { audio: sound.value, title: f.title.trim(), time: f.time, date, repeat, note: (f.note || '').trim(), enabled: true };
       state.alarms = state.alarms || [];
       if (a) Object.assign(a, data); else state.alarms.push({ id: uid(), createdAt: new Date().toISOString(), ...data });
       save(); closeModal(); render(); toast(a ? 'Reminder updated' : 'Reminder created');
@@ -1632,7 +1735,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const nextLabel=next==='focus'?'Start focus':next==='long'?'Start long break':'Start short break';
     el.innerHTML=`<div class="alarm-card"><div class="alarm-bell">${svgi('timer',34)}</div><small>${new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</small><h2>${esc(title)}</h2><p>${esc(body)}</p><div class="alarm-actions"><button class="button button-secondary" data-ring-dismiss>Dismiss</button><button class="button button-primary" data-ring-next="${next}">${nextLabel}</button></div></div>`;
     document.body.append(el);
-    startSound({loop:true}).then(h=>{if(!el.isConnected){h.stop();return;}el._stop=()=>{h.stop();el.remove();};setTimeout(()=>h.stop(),60000);}).catch(e=>console.warn(e));
+    const sound=startAlarmSound({audio:{mode:'dismiss'}});el._stop=()=>{sound.stop();el.remove();};setTimeout(()=>sound.stop(),60000);
     try{updateBell();}catch(e){}
   }
   document.addEventListener('click',e=>{const b=e.target.closest('[data-ring-next]');if(!b)return;const ring=b.closest('.alarm-ring');ring?._stop?.();ring?.remove();stopAllSounds();startTimerNow(b.dataset.ringNext);});
