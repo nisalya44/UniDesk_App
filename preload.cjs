@@ -13,3 +13,9 @@ contextBridge.exposeInMainWorld('unideskStartup', Object.fromEntries(['status', 
   if (reply.error) throw new Error(reply.error);
   return reply.value;
 }])));
+
+contextBridge.exposeInMainWorld('unideskBackground', Object.fromEntries(['status', 'set'].map(action => [action, async on => {
+  const reply = await ipcRenderer.invoke('background', action, on);
+  if (reply.error) throw new Error(reply.error);
+  return reply.value;
+}])));

@@ -497,6 +497,18 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   // Pick up changes made in Task Manager while UniDesk was in the background.
   window.addEventListener('focus',()=>bindStartup());
 
+  // ---- keep running in the system tray (stored by the desktop app, not in backups)
+  const trayApi=window.parent.unideskBackground||window.unideskBackground;
+  async function bindTray(){
+    const box=$('#trayBox');if(!box)return;
+    if(!trayApi){box.innerHTML='<span class="form-help">Available in the installed desktop app only.</span>';return;}
+    try{
+      const s=await trayApi.status();
+      box.innerHTML=`<label class="auto-on"><input type="checkbox" id="trayOn" ${s.enabled?'checked':''}> Keep UniDesk running in the system tray when I close the window</label><p class="form-help" aria-live="polite">${s.enabled?'On: closing hides UniDesk, so reminders and backups continue. Quit from the tray icon.':'Off: closing the window quits UniDesk.'}</p>`;
+      $('#trayOn').onchange=async e=>{e.target.disabled=true;try{await trayApi.set(e.target.checked);}catch(error){toast(error.message);}bindTray();};
+    }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span>`;}
+  }
+
   // Header interactions
   $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
   $('#collapseYears').onclick=()=>{if(openedYears.size){openedYears.clear();openedSemesters.clear();}else{years.forEach((_,i)=>openedYears.add(String(i+1)));[1,2,3,4].forEach(y=>[1,2].forEach(s=>openedSemesters.add(`${y}-${s}`)));}renderTree();};
@@ -761,6 +773,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       </section><section class="st-card"><h3>Motion &amp; effects</h3><p>Animations are subtle but you can turn them off any time.</p>${sw('animations','Animations','Moving parts, transitions and chart animations',P.animations)}${sw('particles','Banner particles','Connected dots that follow your pointer on the dashboard',P.particles)}</section>
       <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
       <section class="st-card wide"><h3>Windows startup</h3><div id="startupBox"></div></section>
+      <section class="st-card wide"><h3>Background mode</h3><div id="trayBox"></div></section>
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
     }else{
       const arch=state.modules.filter(m=>m.archived);
@@ -775,7 +788,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
   function bindSettings(){
     const R=$('#pageContent');
-    bindStartup();
+    bindStartup();bindTray();
     $$('[data-st-tab]',R).forEach(b=>b.onclick=()=>{settingsTab=b.dataset.stTab;render();});
     $$('[data-ap-mode]',R).forEach(b=>b.onclick=()=>{setAp({mode:b.dataset.apMode},{rerender:true});if(b.dataset.apMode!=='auto')state.settings.theme=b.dataset.apMode;save();});
     $$('[data-ap-accent]',R).forEach(b=>b.onclick=()=>setAp({accent:b.dataset.apAccent||null},{rerender:true}));

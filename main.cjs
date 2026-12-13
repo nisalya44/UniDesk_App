@@ -1,6 +1,9 @@
 const { app, BrowserWindow, dialog, shell, session, ipcMain, safeStorage } = require('electron');
 const { createDrive } = require('./cloud.cjs');
 const { createStartup } = require('./startup.cjs');
+const { createBackground } = require('./tray.cjs');
+const { Tray, Menu, Notification, nativeImage } = require('electron');
+let mainWindow = null, background = null;
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -36,12 +39,20 @@ function createWindow() {
     if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
+  mainWindow = win;
+  win.on('close', event => background.onClose(event));
+  win.on('closed', () => { mainWindow = null; app.quit(); });
+  // Windows shutting down or signing out must not be blocked by the tray.
+  win.on('query-session-end', () => background.allowQuit());
+  win.on('session-end', () => background.allowQuit());
   win.loadURL(ORIGIN);
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { const win = BrowserWindow.getAllWindows()[0]; if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('second-instance', () => background?.open()); // also brings a hidden window back
+  app.on('before-quit', () => background?.allowQuit());
+  app.on('will-quit', () => background?.destroy());
   app.on('window-all-closed', () => app.quit());
   app.whenReady().then(() => {
     if (process.platform === 'win32') {
@@ -63,6 +74,15 @@ else {
       try {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
         return { value: startup[action](on) };
+      } catch (error) { return { error: error.message }; }
+    });
+    background = createBackground({ app, Tray, Menu, Notification, window: () => mainWindow,
+      icon: nativeImage.createFromPath(ICON).resize({ width: 32, height: 32 }), file: path.join(app.getPath('userData'), 'background-mode.json') });
+    background.start();
+    ipcMain.handle('background', (event, action, on) => {
+      try {
+        if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
+        return { value: background[action](on) };
       } catch (error) { return { error: error.message }; }
     });
     server.once('error', () => { dialog.showErrorBox('UniDesk', 'UniDesk could not start because its local port is already in use. Close other running copies and try again.'); app.quit(); });
