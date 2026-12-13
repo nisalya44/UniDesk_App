@@ -6,10 +6,10 @@
  *
  * Saved shape (state.media, plain small JSON - the files themselves are NOT in it):
  *   { id, title, caption, tags[], moduleId ('' = common library),
- *     type: 'image' | 'video',  source: 'local' | 'online',
+ *     type: 'image' | 'video' | 'audio',  source: 'local' | 'online',
  *     createdAt, updatedAt,
  *     local : fileName, mime, size, hasThumb, duration?, width?, height?
- *     online: url, provider ('youtube' | 'vimeo' | 'image' | 'video'), thumbUrl? }
+ *     online: url, provider ('youtube' | 'vimeo' | 'image' | 'video' | 'audio'), thumbUrl? }
  *
  * Big data lives in IndexedDB, next to the other uploads:
  *   <id>        the video / image file
@@ -29,6 +29,7 @@ export const MAX_CAPTION = 600;
 
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp']);
 const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv']);
+const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'weba']);
 const extOf = name => { const m = /\.([a-z0-9]+)$/i.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; };
 
 export const thumbBlobId = id => `${id}-thumb`;
@@ -52,15 +53,17 @@ export const formatDuration = seconds => {
 
 /* ---------- local files ---------- */
 
-/** Is this a picture or a video we accept? Returns { ok, type } or { ok:false, error }. */
+/** Is this a picture, a video or an audio file we accept? Returns { ok, type } or { ok:false, error }. */
 export function classifyFile({ name = '', type = '', size = 0 } = {}) {
   const mime = String(type).toLowerCase(), ext = extOf(name);
   let kind = '';
   if (mime.startsWith('image/')) kind = 'image';
   else if (mime.startsWith('video/')) kind = 'video';
+  else if (mime.startsWith('audio/')) kind = 'audio';
   else if (!mime && IMAGE_EXT.has(ext)) kind = 'image';
   else if (!mime && VIDEO_EXT.has(ext)) kind = 'video';
-  if (!kind) return { ok: false, error: `${name || 'This file'} is not a picture or a video.` };
+  else if (!mime && AUDIO_EXT.has(ext)) kind = 'audio';
+  if (!kind) return { ok: false, error: `${name || 'This file'} is not a picture, a video or an audio file.` };
   if (mime === 'image/svg+xml' || ext === 'svg') return { ok: false, error: `${name} is an SVG drawing, which is not supported here.` };
   if (!(size > 0)) return { ok: false, error: `${name} is empty.` };
   return { ok: true, type: kind };
@@ -95,7 +98,7 @@ export function isPublicHost(hostname) {
 const YT_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com', 'youtu.be']);
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
 
-export const SUPPORTED_LINKS_HINT = 'YouTube, Vimeo, or a direct link to a picture (.jpg, .png, .gif, .webp…) or video (.mp4, .webm…).';
+export const SUPPORTED_LINKS_HINT = 'YouTube, Vimeo, or a direct link to a picture (.jpg, .png, .gif, .webp…), video (.mp4, .webm…) or audio file (.mp3, .wav, .m4a…).';
 
 /**
  * Understands a pasted web address. Returns
@@ -129,10 +132,11 @@ export function parseOnlineUrl(raw) {
   const ext = extOf(u.pathname);
   if (IMAGE_EXT.has(ext)) return { ok: true, provider: 'image', type: 'image', url: u.href, thumbUrl: u.href };
   if (VIDEO_EXT.has(ext)) return { ok: true, provider: 'video', type: 'video', url: u.href };
+  if (AUDIO_EXT.has(ext)) return { ok: true, provider: 'audio', type: 'audio', url: u.href };
   return { ok: false, error: `Only ${SUPPORTED_LINKS_HINT}` };
 }
 
-export const PROVIDER_LABEL = { youtube: 'YouTube', vimeo: 'Vimeo', image: 'Image link', video: 'Video link' };
+export const PROVIDER_LABEL = { youtube: 'YouTube', vimeo: 'Vimeo', image: 'Image link', video: 'Video link', audio: 'Audio link' };
 
 /** Nice default name for a link: its host and file name. */
 export function defaultLinkTitle(parsed) {
@@ -177,7 +181,7 @@ export function makeLocalItem({ id, file, type, title, caption, tags, moduleId, 
     type, source: 'local', createdAt: now, updatedAt: now,
     fileName: clean(file.name, 200), mime: String(file.type || ''), size: Number(file.size) || 0, hasThumb: !!hasThumb,
   };
-  if (Number(duration) > 0) item.duration = Math.round(Number(duration) * 10) / 10;
+  if (Number(duration) > 0 && Number.isFinite(Number(duration))) item.duration = Math.round(Number(duration) * 10) / 10;
   if (Number(width) > 0 && Number(height) > 0) { item.width = Math.round(width); item.height = Math.round(height); }
   return item;
 }
@@ -198,7 +202,7 @@ export const sortMedia = list => [...(Array.isArray(list) ? list : [])].sort((a,
 
 /**
  * Search + filters. `moduleNameOf(id)` gives a module's name for searching.
- *   type:   'all' | 'image' | 'video'
+ *   type:   'all' | 'image' | 'video' | 'audio'
  *   source: 'all' | 'local' | 'online'
  *   moduleId: 'all' | 'common' | <module id>
  *   tag: '' or one tag (case-insensitive)

@@ -1626,15 +1626,16 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     const online = !local && m.thumbUrl ? `<img data-media-img src="${esc(m.thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
     const dur = m.duration ? `<span class="media-badge dur">${esc(formatDuration(m.duration))}</span>` : '';
     const kind = m.type === 'video' ? '<span class="media-badge play" aria-hidden="true">▶</span>' : '';
+    const glyph = m.type === 'video' ? '▶' : m.type === 'audio' ? '♪' : '▣';
     const info = local ? `${formatSize(m.size)}${m.width ? ` · ${m.width}×${m.height}` : ''}` : (PROVIDER_LABEL[m.provider] || 'Online');
-    return `<article class="media-card" data-media-card="${esc(m.id)}"><button class="media-thumb" data-media-open="${esc(m.id)}" data-media-thumb="${esc(m.id)}" title="${m.provider === 'youtube' || m.provider === 'vimeo' ? 'Open in your browser' : 'Open'}" aria-label="Open ${esc(m.title)}"><span class="media-ph" aria-hidden="true">${m.type === 'video' ? '▶' : '▣'}</span>${online}${kind}${dur}<span class="media-badge src">${local ? 'On this PC' : 'Online'}</span></button>
+    return `<article class="media-card" data-media-card="${esc(m.id)}"><button class="media-thumb" data-kind="${esc(m.type)}" data-media-open="${esc(m.id)}" data-media-thumb="${esc(m.id)}" title="${m.provider === 'youtube' || m.provider === 'vimeo' ? 'Open in your browser' : 'Open'}" aria-label="Open ${esc(m.title)}"><span class="media-ph" aria-hidden="true">${glyph}</span>${online}${kind}${dur}<span class="media-badge src">${local ? 'On this PC' : 'Online'}</span></button>
       <div class="media-body"><strong title="${esc(m.title)}">${esc(m.title)}</strong>${m.caption ? `<p>${esc(m.caption)}</p>` : ''}<div class="media-meta">${esc(mediaModuleLabel(m))} · ${esc(info)}</div>${(m.tags || []).length ? `<div class="media-tags">${m.tags.map((t) => `<button class="media-tag" data-media-tag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}</div>
       <div class="media-actions"><button class="button button-secondary" data-media-open="${esc(m.id)}">Open</button><button class="button button-quiet" data-media-edit="${esc(m.id)}">Edit</button><button class="button button-quiet" data-media-del="${esc(m.id)}">Delete</button></div></article>`;
   }
 
   function mediaGridHtml() {
     const all = mediaList(), list = mediaFiltered();
-    if (!all.length) return emptyState('Your media library is empty', 'Add lecture videos, diagrams and photos from this computer, or paste a YouTube, Vimeo or direct picture / video link.', `<button class="button button-primary" data-media-add>＋ Add media</button> <button class="button button-secondary" data-media-link>🔗 Add a link</button>`);
+    if (!all.length) return emptyState('Your media library is empty', 'Add lecture videos, recordings, diagrams and photos from this computer, or paste a YouTube, Vimeo or direct picture / video / audio link.', `<button class="button button-primary" data-media-add>＋ Add media</button> <button class="button button-secondary" data-media-link>🔗 Add a link</button>`);
     if (!list.length) return `<div class="media-empty"><strong>No matches</strong><p>Try other words or clear the filters.</p><button class="button button-secondary" data-media-reset>Clear filters</button></div>`;
     return `<div class="media-grid">${list.map(mediaCardHtml).join('')}</div>`;
   }
@@ -1652,11 +1653,11 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
 
   function renderMedia() {
     const f = mediaFilter, chip = (key, value, label) => `<button class="filter-chip ${f[key] === value ? 'active' : ''}" data-media-filter="${key}:${value}">${label}</button>`;
-    return `${renderHeading('SHARED LIBRARY', 'Media Library', 'Videos, pictures and online links in one place. Keep them common to everything or link them to a module.', `<button class="button button-secondary" data-media-link>🔗 Add a link</button><button class="button button-primary" data-media-add>＋ Add media</button>`)}
+    return `${renderHeading('SHARED LIBRARY', 'Media Library', 'Videos, pictures, audio and online links in one place. Keep them common to everything or link them to a module.', `<button class="button button-secondary" data-media-link>🔗 Add a link</button><button class="button button-primary" data-media-add>＋ Add media</button>`)}
       <div class="filter-row"><input id="mediaSearch" class="filter-input" type="search" placeholder="⌕  Search title, caption, tags…" value="${esc(f.query)}" aria-label="Search media">
         <select class="select-small" data-media-select="moduleId" aria-label="Filter by module"><option value="all">All modules</option><option value="common" ${f.moduleId === 'common' ? 'selected' : ''}>Common library</option>${state.modules.filter((m) => !m.archived || f.moduleId === m.id).map((m) => `<option value="${esc(m.id)}" ${f.moduleId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
         <select class="select-small" data-media-select="source" aria-label="Filter by source"><option value="all">All sources</option><option value="local" ${f.source === 'local' ? 'selected' : ''}>On this PC</option><option value="online" ${f.source === 'online' ? 'selected' : ''}>Online links</option></select>
-        ${chip('type', 'all', 'All')}${chip('type', 'image', 'Pictures')}${chip('type', 'video', 'Videos')}</div>
+        ${chip('type', 'all', 'All')}${chip('type', 'image', 'Pictures')}${chip('type', 'video', 'Videos')}${chip('type', 'audio', 'Audio')}</div>
       <div class="filter-row media-tagrow" id="mediaTags">${mediaTagsHtml()}</div>
       <div class="panel"><div class="panel-head"><div><div class="panel-title">Library</div><div class="panel-subtitle" id="mediaCount">${esc(mediaCountText())}</div></div></div><div id="mediaGrid">${mediaGridHtml()}</div></div>`;
   }
@@ -1709,6 +1710,13 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         const size = fitSize(img.naturalWidth, img.naturalHeight, THUMB_MAX);
         return { blob: await mediaDraw(img, size.width, size.height), width: img.naturalWidth, height: img.naturalHeight };
       }
+      if (type === 'audio') {
+        const audio = new Audio(); audio.preload = 'metadata'; audio.src = url;
+        await mediaWait(audio, 'loadedmetadata', VIDEO_THUMB_TIMEOUT_MS);
+        const length = Number.isFinite(audio.duration) ? audio.duration : 0;
+        audio.removeAttribute('src'); audio.load();
+        return { blob: null, duration: length };
+      }
       const video = document.createElement('video'); video.muted = true; video.preload = 'auto'; video.playsInline = true; video.src = url;
       await mediaWait(video, 'loadeddata', VIDEO_THUMB_TIMEOUT_MS);
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
@@ -1728,7 +1736,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   function mediaAddModal() {
     const preset = mediaFilter.moduleId !== 'all' && mediaFilter.moduleId !== 'common' ? mediaFilter.moduleId : '';
     showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Add media</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="mediaAddForm"><div class="modal-body"><div class="form-grid">
-      <div class="form-field full"><label>Videos or pictures *</label><input type="file" name="files" multiple accept="image/*,video/*" required><small class="p-hint">Any size. Files stay on this computer, not in your saved data. Files over ${esc(formatSize(BACKUP_MEDIA_MAX))} are left out of backups.</small></div>
+      <div class="form-field full"><label>Videos, pictures or audio *</label><input type="file" name="files" multiple accept="image/*,video/*,audio/*" required><small class="p-hint">Any size. Files stay on this computer, not in your saved data. Files over ${esc(formatSize(BACKUP_MEDIA_MAX))} are left out of backups.</small></div>
       <div class="form-field"><label>Module</label><select name="moduleId">${mediaModuleOptions(preset)}</select></div>
       <div class="form-field"><label>Tags</label><input name="tags" placeholder="lecture, exam prep" maxlength="200"></div>
       <div class="form-field full"><label>Title <small>(one file only; otherwise the file name is used)</small></label><input name="title" maxlength="120"></div>
@@ -1772,7 +1780,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       mediaStamp();
       mediaList().unshift(...items.reverse());
       save();
-      notifyActivity('media', items.length === 1 ? `${items[0].type === 'video' ? 'Video' : 'Picture'} added` : `${items.length} media items added`, items.length === 1 ? items[0].title : '', { key: `media-add:${items[0].id}` });
+      notifyActivity('media', items.length === 1 ? `${items[0].type === 'video' ? 'Video' : items[0].type === 'audio' ? 'Audio' : 'Picture'} added` : `${items.length} media items added`, items.length === 1 ? items[0].title : '', { key: `media-add:${items[0].id}` });
     }
     return { added: items.length, errors };
   }
@@ -1843,7 +1851,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         src = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: m.mime })); revoke = src;
       } catch (e) { toast('Could not open this file.', 'error'); return; }
     }
-    const view = m.type === 'video' ? `<video src="${esc(src)}" controls preload="metadata" playsinline style="max-width:100%;max-height:62vh;border-radius:8px;background:#000"></video>` : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
+    const view = m.type === 'audio' ? `<div class="media-audio"><div class="media-audio-art" aria-hidden="true">♪</div><audio src="${esc(src)}" controls preload="metadata" style="width:100%"></audio></div>` : m.type === 'video' ? `<video src="${esc(src)}" controls preload="metadata" playsinline style="max-width:100%;max-height:62vh;border-radius:8px;background:#000"></video>` : `<img src="${esc(src)}" alt="${esc(m.title)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:62vh;border-radius:8px">`;
     showModal(`<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h2>${esc(m.title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body" style="text-align:center">${view}${m.caption ? `<p style="margin:12px 0 0;color:var(--bright)">${esc(m.caption)}</p>` : ''}${(m.tags || []).length ? `<div class="media-tags" style="justify-content:center;margin-top:8px">${m.tags.map((t) => `<span class="media-tag">#${esc(t)}</span>`).join('')}</div>` : ''}</div><div class="modal-foot"><button class="button button-quiet" data-close-modal>Close</button></div></div>`);
     $$('[data-close-modal]').forEach((b) => (b.onclick = () => { closeModal(); if (revoke) URL.revokeObjectURL(revoke); }));
   }

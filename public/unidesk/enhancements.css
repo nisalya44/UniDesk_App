@@ -1287,3 +1287,7 @@ button.media-tag:hover{color:var(--bright);border-color:var(--line-strong)}
 .media-thumb img{z-index:1}
 .media-badge{z-index:2}
 @media(max-width:1500px) and (min-width:1101px){.breadcrumbs span,.breadcrumbs b{display:none}}
+.media-thumb[data-kind=audio]{background:linear-gradient(135deg,color-mix(in srgb,var(--accent,#7c83ff) 38%,var(--surface-3)),var(--surface))}
+.media-thumb[data-kind=audio] .media-ph{font-size:46px;opacity:.8;color:var(--bright)}
+.media-audio{display:grid;gap:16px;justify-items:center;padding:8px 0}
+.media-audio-art{width:120px;height:120px;border-radius:24px;display:grid;place-items:center;font-size:56px;color:var(--bright);background:linear-gradient(135deg,color-mix(in srgb,var(--accent,#7c83ff) 45%,var(--surface-3)),var(--surface-2));border:1px solid var(--line)}

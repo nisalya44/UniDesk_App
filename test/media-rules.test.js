@@ -34,6 +34,21 @@ test('very large local files stay out of backups but their items are kept', () =
   assert.equal(markLargeForBackup([{ id: 'x', source: 'local', size: BACKUP_MEDIA_MAX }]).skipped.length, 0);
 });
 
+test('audio files and audio links are accepted', () => {
+  assert.deepEqual(classifyFile({ name: 'talk.mp3', type: 'audio/mpeg', size: 10 }), { ok: true, type: 'audio' });
+  assert.deepEqual(classifyFile({ name: 'voice.M4A', type: '', size: 10 }), { ok: true, type: 'audio' });
+  assert.deepEqual(classifyFile({ name: 'song.ogg', type: '', size: 10 }), { ok: true, type: 'audio' });
+  assert.equal(classifyFile({ name: 'clip.ogv', type: '', size: 10 }).type, 'video');
+  assert.equal(classifyFile({ name: 'x.txt', type: 'text/plain', size: 10 }).ok, false);
+  const link = parseOnlineUrl('https://cdn.example.org/podcast/ep1.MP3?x=1');
+  assert.equal(link.ok, true); assert.equal(link.provider, 'audio'); assert.equal(link.type, 'audio'); assert.equal(link.thumbUrl, undefined);
+  const item = makeLocalItem({ id: 'au', file: { name: 'Lecture_audio.mp3', type: 'audio/mpeg', size: 4e6 }, type: 'audio', duration: 125.55, now: 1 });
+  assert.equal(item.title, 'Lecture audio'); assert.equal(item.duration, 125.6); assert.equal(item.hasThumb, false);
+  assert.deepEqual(filterMedia([item, ...library()], { type: 'audio' }).map(m => m.id), ['au']);
+  assert.equal(makeOnlineItem({ id: 'o', parsed: link, now: 2 }).title, 'ep1');
+  assert.equal(formatDuration(item.duration), '2:06');
+});
+
 test('YouTube links in every common shape become one clean address with a thumbnail', () => {
   for (const url of ['https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s', 'youtu.be/dQw4w9WgXcQ?si=abc', 'https://m.youtube.com/shorts/dQw4w9WgXcQ', 'https://www.youtube.com/embed/dQw4w9WgXcQ']) {
     const r = parseOnlineUrl(url);
