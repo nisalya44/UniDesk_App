@@ -482,6 +482,21 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
   setInterval(autoTick,30000);setTimeout(autoTick,8000);
 
+  // ---- launch at Windows startup (Windows itself holds the setting, so it is never in backups)
+  const startupApi=window.parent.unideskStartup||window.unideskStartup;
+  async function bindStartup(){
+    const box=$('#startupBox');if(!box)return;
+    if(!startupApi){box.innerHTML='<span class="form-help">Available in the installed desktop app only.</span>';return;}
+    try{
+      const s=await startupApi.status();
+      const text=!s.supported?'Available in the installed Windows app only.':s.blocked?'Off: disabled in Task Manager or Windows Settings. Tick the box to turn it back on.':s.enabled?'On: UniDesk opens when you sign in to Windows.':'Off: UniDesk opens only when you start it.';
+      box.innerHTML=`<label class="auto-on"><input type="checkbox" id="startupOn" ${s.enabled?'checked':''} ${s.supported?'':'disabled'}> Launch UniDesk when Windows starts</label><p class="form-help" aria-live="polite">${esc(text)}</p>`;
+      $('#startupOn').onchange=async e=>{e.target.disabled=true;try{await startupApi.set(e.target.checked);toast(e.target.checked?'UniDesk will open at startup':'Startup launch turned off');}catch(error){toast(error.message);}bindStartup();};
+    }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span>`;}
+  }
+  // Pick up changes made in Task Manager while UniDesk was in the background.
+  window.addEventListener('focus',()=>bindStartup());
+
   // Header interactions
   $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
   $('#collapseYears').onclick=()=>{if(openedYears.size){openedYears.clear();openedSemesters.clear();}else{years.forEach((_,i)=>openedYears.add(String(i+1)));[1,2,3,4].forEach(y=>[1,2].forEach(s=>openedSemesters.add(`${y}-${s}`)));}renderTree();};
@@ -745,6 +760,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <div class="row-btns" style="margin-top:18px"><button class="button button-secondary" id="remTest">Send a test reminder</button></div>
       </section><section class="st-card"><h3>Motion &amp; effects</h3><p>Animations are subtle but you can turn them off any time.</p>${sw('animations','Animations','Moving parts, transitions and chart animations',P.animations)}${sw('particles','Banner particles','Connected dots that follow your pointer on the dashboard',P.particles)}</section>
       <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
+      <section class="st-card wide"><h3>Windows startup</h3><div id="startupBox"></div></section>
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
     }else{
       const arch=state.modules.filter(m=>m.archived);
@@ -759,6 +775,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
   function bindSettings(){
     const R=$('#pageContent');
+    bindStartup();
     $$('[data-st-tab]',R).forEach(b=>b.onclick=()=>{settingsTab=b.dataset.stTab;render();});
     $$('[data-ap-mode]',R).forEach(b=>b.onclick=()=>{setAp({mode:b.dataset.apMode},{rerender:true});if(b.dataset.apMode!=='auto')state.settings.theme=b.dataset.apMode;save();});
     $$('[data-ap-accent]',R).forEach(b=>b.onclick=()=>setAp({accent:b.dataset.apAccent||null},{rerender:true}));

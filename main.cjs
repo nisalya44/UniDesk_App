@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, shell, session, ipcMain, safeStorage } = require('electron');
 const { createDrive } = require('./cloud.cjs');
+const { createStartup } = require('./startup.cjs');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -55,6 +56,13 @@ else {
       try {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !Object.hasOwn(drive, action)) throw new Error('Request blocked.');
         return { value: await drive[action](...args) };
+      } catch (error) { return { error: error.message }; }
+    });
+    const startup = createStartup({ app });
+    ipcMain.handle('startup', (event, action, on) => {
+      try {
+        if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
+        return { value: startup[action](on) };
       } catch (error) { return { error: error.message }; }
     });
     server.once('error', () => { dialog.showErrorBox('UniDesk', 'UniDesk could not start because its local port is already in use. Close other running copies and try again.'); app.quit(); });

@@ -7,3 +7,9 @@ const call = action => async (...args) => {
   return reply.value;
 };
 contextBridge.exposeInMainWorld('unideskCloud', Object.fromEntries(['status', 'setup', 'connect', 'disconnect', 'upload', 'list', 'download'].map(a => [a, call(a)])));
+
+contextBridge.exposeInMainWorld('unideskStartup', Object.fromEntries(['status', 'set'].map(action => [action, async on => {
+  const reply = await ipcRenderer.invoke('startup', action, on);
+  if (reply.error) throw new Error(reply.error);
+  return reply.value;
+}])));
