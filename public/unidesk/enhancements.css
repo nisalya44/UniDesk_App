@@ -1174,3 +1174,19 @@ body.app-idle *,body.app-idle *::before,body.app-idle *::after{animation-play-st
 .auto-days{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px}
 .auto-status{margin-top:12px;line-height:1.8}
 .auto-error{color:#ff8b8b}
+
+/* ---------- Study Planner: To-Do list ---------- */
+.todo-add,.todo-progress{padding:14px;margin-bottom:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.todo-add{display:flex;flex-wrap:wrap;gap:8px}
+.todo-add input,.todo-add select,.todo-filters select{min-height:44px;max-width:100%;padding:0 12px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface-2);color:var(--bright);color-scheme:dark}
+.light-mode .todo-add input,.light-mode .todo-add select,.light-mode .todo-filters select{color-scheme:light}
+.todo-add .todo-title{flex:1 1 100%}
+.todo-add select,.todo-add input[type=date]{flex:1 1 130px;min-width:0}
+.todo-progress>div:first-child{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;color:var(--bright)}
+.todo-progress span{color:var(--soft);font-size:13px}
+.todo-filters{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-bottom:12px}
+.todo-filters .seg{animation:none;background:var(--surface)}
+.todo-filters small{opacity:.7}
+.todo-late{color:var(--red);font-weight:700}
+.todo-row .status-pill{flex:none}
+@media(max-width:760px){.todo-row{flex-wrap:wrap}}
