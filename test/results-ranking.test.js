@@ -104,7 +104,7 @@ test('ranking updates for EVERYONE when new results arrive, and history snapshot
   assert.equal(hist.every((h) => h.status === 'provisional'), true);
 });
 
-test('provisional ranking compares only modules everyone has; final needs everyone complete', () => {
+test('provisional ranking compares only modules most of the class has; final needs everyone complete', () => {
   let { db, classId } = setup(3);
   db = addResults(db, [
     { classId, studentId: 'T/001', moduleCode: 'ISC 1013', grade: 'B' },
@@ -125,6 +125,20 @@ test('provisional ranking compares only modules everyone has; final needs everyo
   calc = computeSemester(db, classId, 1, 1);
   assert.equal(calc.ranking.status, 'final');
   assert.equal(calc.ranking.rows[0].id, 'T/001');
+});
+
+test('a student missing a published module is listed but not ranked yet', () => {
+  let { db, classId } = setup(4);
+  db = addResults(db, [
+    ...['T/001', 'T/002', 'T/003'].map((s, i) => ({ classId, studentId: s, moduleCode: 'ISC 1013', grade: ['A', 'B', 'C'][i] })),
+    ...['T/001', 'T/002', 'T/003', 'T/004'].map((s) => ({ classId, studentId: s, moduleCode: 'IIC 1053', grade: 'B' })),
+  ]).db;
+  const r = computeSemester(db, classId, 1, 1).ranking;
+  assert.deepEqual(r.commonModules, ['ISC 1013', 'IIC 1053']);
+  const t4 = r.rows.find((x) => x.id === 'T/004');
+  assert.equal(t4.ranked, false);
+  assert.deepEqual(t4.missingModules, ['ISC 1013']);
+  assert.equal(r.total, 3);
 });
 
 test('ties follow the configured rule', () => {

@@ -14,11 +14,12 @@
 import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks } from './gpa-rules.js';
 import { personalPosition } from './ranking-rules.js';
 import * as R from './results-db.js';
-import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, resultsFromLines, buildReview, confirmedRows } from './results-import.js';
+import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen } from './results-import.js';
 import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } from './ranking-pdf.js';
 
 const KEY = 'unidesk.results.v1';
-const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['add', 'Add results'], ['import', 'Import'], ['class', 'Class & modules'], ['history', 'History'], ['rules', 'Rules & backup']];
+const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
+const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
 const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
 let db = null;
 
@@ -87,7 +88,7 @@ function openBlob(bytes, type = 'application/pdf') { const url = URL.createObjec
 function viewDashboard(ctx, cls) {
   const { esc } = ctx;
   const sem = pickSemester(cls.id);
-  if (!sem) return `<div class="panel"><div class="empty-state"><strong>Add your modules first</strong><p>Open "Class &amp; modules" and add the modules of each semester. Credits come from the last digit of the code (ISC 1013 = 3 credits).</p></div></div>`;
+  if (!sem) return `<div class="panel"><div class="empty-state"><strong>Add your modules first</strong><p>Open the Exams tab and add a result sheet for a module. Modules need a module code (credits come from its last digit, ISC 1013 = 3 credits).</p></div></div>`;
   const d = load(), calc = R.computeSemester(d, cls.id, sem.year, sem.semester);
   const me = selfOf(cls.id);
   const ranking = R.rankingWithMovement(d, calc);
@@ -95,7 +96,7 @@ function viewDashboard(ctx, cls) {
   const cg = me ? R.computeCgpa(d, cls.id, me.id) : null;
   const sg = calc.mySgpa;
   const sems = R.semestersOf(d, cls.id).map((s) => `<option value="${s.year}-${s.semester}" ${s.year === sem.year && s.semester === sem.semester ? 'selected' : ''}>Year ${s.year} · Semester ${s.semester}</option>`).join('');
-  if (!me) return `<div class="filter-row"><select class="select-small" data-sem>${sems}</select></div><div class="panel"><div class="empty-state"><strong>Choose which student is you</strong><p>Open "Class &amp; modules", find yourself in the class list and press "This is me". Your position is highlighted everywhere after that.</p></div></div>`;
+  if (!me) return `<div class="filter-row"><select class="select-small" data-sem>${sems}</select></div><div class="panel"><div class="empty-state"><strong>Enter your index number</strong><p>Type it in the box at the top and press Save. Your row appears as soon as a result sheet that contains it has been added in the Exams tab.</p></div></div>`;
   const myRankText = pos && pos.ranked ? `${ordinal(pos.rank)} of ${pos.total}` : 'Pending';
   const hist = R.myHistory(d, cls.id, sem.year, sem.semester);
   const modRank = (code) => { const mr = calc.moduleRankings.find((m) => m.module.code === code); const row = mr && mr.rows.find((r) => r.id === me.id); return row ? `${ordinal(row.rank)} of ${mr.total}${mr.status === 'provisional' ? '*' : ''}` : '—'; };
@@ -151,7 +152,7 @@ function viewRankings(ctx, cls) {
 function viewAdd(ctx, cls) {
   const { esc } = ctx;
   const d = load(), sems = R.semestersOf(d, cls.id);
-  if (!sems.length) return '<div class="panel"><div class="empty-state"><strong>Add modules first</strong><p>Results are entered against a module. Open "Class &amp; modules".</p></div></div>';
+  if (!sems.length) return '<div class="panel"><div class="empty-state"><strong>No modules with a code yet</strong><p>Add a result sheet in the Exams tab (the code is read from it), or type the module code there.</p></div></div>';
   const sem = pickSemester(cls.id);
   const mods = R.classModules(d, cls.id, sem.year, sem.semester);
   if (!mods.some((m) => m.code === ui.modCode)) ui.modCode = mods[0].code;
@@ -186,58 +187,106 @@ function viewAdd(ctx, cls) {
 }
 const moduleMatches = (a, b) => String(a || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === String(b || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-function viewImport(ctx, cls) {
-  const { esc } = ctx;
-  const d = load(), sem = pickSemester(cls.id);
-  const mods = d.modules.filter((m) => m.classId === cls.id);
-  const rv = ui.review;
-  const head = `<div class="panel"><div class="panel-head"><div><div class="panel-title">Import results from a document</div><div class="panel-subtitle">PDF (text), CSV or Excel (.xlsx). Everything is read on this computer. Nothing is saved until you confirm below.</div></div></div>
-    <div class="form-grid"><div class="form-field"><label>Module in this document (used when a row has no module code)</label><select id="impModule"><option value="">Detect from the document</option>${mods.map((m) => `<option value="${esc(m.code)}" ${rv && rv.moduleCode === m.code ? 'selected' : ''}>${esc(m.code)} · ${esc(m.name)}</option>`).join('')}</select></div>
-    <div class="form-field"><label>File</label><input id="impFile" type="file" accept=".pdf,.csv,.txt,.xlsx,image/*"></div></div>
-    <p class="form-help">Photos and scanned images need OCR, which is not included in this version. Use the PDF/CSV/Excel version of the result sheet, or enter the results by hand.</p></div>`;
-  if (!rv) return head;
-  const students = R.classStudents(d, cls.id);
+
+// ---- exams tree, result sheets, review (shared by the Exams tab and every module's own Exam tab)
+
+const semCache = new Map();
+function semCalc(d, cid, y, s) { const k = `${y}-${s}-${d.results.length}-${d.audit.length}`; if (!semCache.has(k)) { if (semCache.size > 12) semCache.clear(); semCache.set(k, R.computeSemester(d, cid, y, s)); } return semCache.get(k); }
+
+function myLine(d, cid, m, exam) {
+  const code = m.code; if (!code || !d.selfStudentId) return '<span class="form-help">—</span>';
+  const r = d.results.find((x) => x.classId === cid && !x.deleted && R.studentKey(x.studentId) === R.studentKey(d.selfStudentId) && moduleMatches(x.moduleCode, code) && x.examType === exam.name);
+  if (!r) return '<span class="form-help">not in a sheet yet</span>';
+  const mr = semCalc(d, cid, m.year, m.semester).moduleRankings.find((x) => moduleMatches(x.module.code, code));
+  const row = mr && mr.rows.find((x) => R.studentKey(x.id) === R.studentKey(d.selfStudentId));
+  return `<b>${r.grade}</b>${row ? ` · ${ordinal(row.rank)} of ${mr.total}${mr.status === 'provisional' ? '*' : ''}` : ''}`;
+}
+
+function moduleExamRow(ctx, cls, m, exam) {
+  const { esc } = ctx, d = load();
+  const sheets = m.code ? R.sheetsFor(d, cls.id, m.code, exam.name) : [];
+  const codeCell = m.code ? `<b>${esc(m.code)}</b>` : `<input class="filter-input" style="min-width:110px;width:120px" placeholder="e.g. IIC 1082" data-code-input="${esc(m.id)}"><button class="button button-quiet" data-act="set-code" data-mid="${esc(m.id)}">Save code</button>`;
+  const sheetCell = sheets.length ? sheets.map((sh) => `<div class="form-help">📄 ${esc(sh.fileName)} · ${sh.rows} rows · ${esc(sh.at.slice(0, 10))} <button class="button button-quiet" data-act="sheet-remove" data-sheet="${sh.id}" data-mid="${esc(m.id)}" data-exam="${esc(exam.name)}" title="Remove this sheet and its results">✕</button></div>`).join('') : '<span class="form-help">No result sheet yet</span>';
+  return `<tr><td>${codeCell}</td><td>${esc(m.name)}</td><td>${sheetCell}</td><td>${myLine(d, cls.id, m, exam)}</td><td><label class="button button-secondary" style="cursor:pointer">＋ Add result sheet<input type="file" hidden accept=".pdf,.csv,.txt,.xlsx,image/*" data-sheet-file data-mid="${esc(m.id)}" data-exam="${esc(exam.name)}"></label></td></tr>`;
+}
+
+function reviewPanel(ctx, cls) {
+  const { esc } = ctx, rv = ui.review;
+  if (!rv) return '';
+  const d = load();
+  const sid = R.studentKey(d.selfIndex);
+  const tone = { ok: 'green', new: 'green', check: 'orange', unmatched: 'red', missing: 'red', duplicate: 'gray', invalid: 'red' };
   const rows = rv.rows.map((r) => {
-    const tone = { ok: 'green', check: 'orange', unmatched: 'red', missing: 'red', duplicate: 'gray', invalid: 'red' }[r.status];
     const blocked = ['unmatched', 'invalid', 'duplicate', 'missing'].includes(r.status);
-    return `<tr data-i="${r.index}"><td><input type="checkbox" data-pick="${r.index}" ${rv.picked.has(r.index) && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''}></td>
-      <td>${pill(r.status, tone)}</td>
-      <td><select class="select-small" data-f="matchedStudentId" data-i="${r.index}"><option value="">— no student —</option>${students.map((s) => `<option value="${esc(s.id)}" ${s.id === r.matchedStudentId ? 'selected' : ''}>${esc(s.id)} · ${esc(s.name)}</option>`).join('')}</select><div class="form-help">${esc(r.studentId || '')} ${esc(r.studentName || '')}</div></td>
-      <td><input class="filter-input" style="min-width:90px;width:100px" data-f="moduleCode" data-i="${r.index}" value="${esc(r.moduleCode || '')}"></td>
+    const mine = sid && R.studentKey(r.studentId) === sid;
+    return `<tr ${mine ? 'style="background:rgba(240,170,40,.18)"' : ''}><td><input type="checkbox" data-pick="${r.index}" ${rv.picked.has(r.index) && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''}></td><td>${pill(r.status, tone[r.status])}</td>
+      <td><input class="filter-input" style="min-width:120px;width:140px" data-f="studentId" data-i="${r.index}" value="${esc(r.studentId || '')}"> ${mine ? '<span class="tag">YOU</span>' : ''}<div class="form-help">${esc(r.studentName || '')}</div></td>
       <td><input class="filter-input" style="min-width:56px;width:64px" data-f="grade" data-i="${r.index}" value="${esc(r.grade || '')}"></td>
       <td><input class="filter-input" style="min-width:56px;width:64px" data-f="marks" data-i="${r.index}" value="${esc(r.marks ?? '')}"></td>
       <td>${r.confidence !== undefined ? Math.round(r.confidence * 100) + '%' : ''}</td>
       <td class="form-help">${esc(r.sourceText || '')}${r.flags.length ? '<br>' + r.flags.map((f) => '⚠ ' + esc(f)).join('<br>') : ''}</td></tr>`;
   }).join('');
-  const count = (s) => rv.rows.filter((r) => r.status === s).length;
-  return `${head}<div class="panel" style="margin-top:14px"><div class="panel-head"><div><div class="panel-title">Review: ${esc(rv.fileName)}</div><div class="panel-subtitle">${rv.rows.length} rows · ${count('ok')} ready · ${count('check')} to check · ${count('unmatched')} unmatched · ${count('missing') + count('invalid')} incomplete · ${count('duplicate')} duplicates</div></div>
-    <div class="filter-row" style="margin:0"><button class="button button-secondary" data-act="open-original">Open original document</button><button class="button button-primary" data-act="import-save">Save confirmed rows</button><button class="button button-quiet" data-act="import-cancel">Discard</button></div></div>
-    <p class="form-help">Fix the student, module, grade or marks in the boxes (the row is re-checked when you leave a box). Only ticked rows are saved. Unmatched, incomplete and duplicate rows cannot be ticked.</p>
-    <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Status</th><th>Student (matched by ID)</th><th>Module</th><th>Grade</th><th>Marks</th><th>Conf.</th><th>Original text / notes</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  const c = (st) => rv.rows.filter((r) => r.status === st).length;
+  return `<div class="panel" style="margin:14px 0;border-color:var(--blue)"><div class="panel-head"><div><div class="panel-title">Review: ${esc(rv.fileName)}</div><div class="panel-subtitle">${esc(rv.moduleName)} · ${esc(rv.examName)} · ${rv.rows.length} rows: ${c('ok') + c('new')} ready, ${c('check')} to check, ${c('duplicate')} already saved, ${c('missing') + c('invalid') + c('unmatched')} incomplete</div></div>
+    <div class="filter-row" style="margin:0"><button class="button button-secondary" data-act="open-original">Open original</button><button class="button button-primary" data-act="import-save">Save ticked rows</button><button class="button button-quiet" data-act="import-cancel">Discard</button></div></div>
+    <div class="form-grid"><div class="form-field"><label>Module code for this sheet</label><input id="rvCode" value="${esc(rv.moduleCode)}" placeholder="e.g. IIC 1082"><span class="form-help">${esc(rv.codeNote || '')}</span></div></div>
+    ${rv.warn ? `<p style="color:var(--red)"><b>⚠ ${esc(rv.warn)}</b></p>` : ''}
+    <p class="form-help">Index numbers not seen before are added to the class automatically. Fix anything wrong in the boxes; each row is re-checked when you leave a box. Nothing is saved until you press "Save ticked rows".</p>
+    <div class="table-wrap" style="max-height:420px"><table class="data-table"><thead><tr><th></th><th>Status</th><th>Index number</th><th>Grade</th><th>Marks</th><th>Conf.</th><th>Original text / notes</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+function viewExams(ctx, cls) {
+  const { esc } = ctx, d = load(), mods = ctx.modules();
+  const none = !mods.length ? '<div class="panel"><div class="empty-state"><strong>No modules yet</strong><p>Add your modules in the academic years on the left menu, then come back here.</p></div></div>' : '';
+  const years = YEARS.map((label, i) => {
+    const y = i + 1, ym = mods.filter((m) => m.year === y);
+    if (!ym.length) return '';
+    const sems = [1, 2].map((sNo) => {
+      const sm = ym.filter((m) => m.semester === sNo);
+      const exams = R.examsFor(d, cls.id, y, sNo);
+      const blocks = exams.map((ex) => `<div class="panel" style="margin:10px 0"><div class="panel-head"><div class="panel-title">${esc(ex.name)}</div>${ex.builtIn ? '' : `<span class="tag">attempt ${ex.attempt}</span>`}</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Module code</th><th>Module</th><th>Result sheet</th><th>My result</th><th></th></tr></thead><tbody>${sm.map((m) => moduleExamRow(ctx, cls, m, ex)).join('') || '<tr><td colspan="5">No modules in this semester.</td></tr>'}</tbody></table></div></div>`).join('');
+      return `<details ${sm.length ? 'open' : ''} style="margin:8px 0 8px 14px"><summary style="cursor:pointer;font-weight:700;padding:6px 0">Semester ${sNo} <span class="form-help">· ${sm.length} modules</span></summary>${blocks}
+        <div class="filter-row"><input class="filter-input" id="exName-${y}-${sNo}" placeholder="Add another exam, e.g. Repeat Exam Semester ${sNo}"><button class="button button-quiet" data-act="exam-add" data-y="${y}" data-s="${sNo}">＋ Add exam</button><button class="button button-quiet" data-act="clear-sem" data-y="${y}" data-s="${sNo}">Clear semester ${sNo} results</button></div></details>`;
+    }).join('');
+    return `<details open style="margin:10px 0"><summary style="cursor:pointer;font-size:17px;font-weight:800;padding:8px 0">${label}</summary>${sems}</details>`;
+  }).join('');
+  return `${reviewPanel(ctx, cls)}${none}<p class="form-help">Add a result sheet (PDF, CSV or Excel) for each module. The module code is read from the sheet or its file name; if it cannot be found you can type it. A sheet added here also appears in that module's own <b>Exam</b> tab, and the other way round.</p>${years}
+  <details style="margin-top:16px"><summary style="cursor:pointer;font-weight:700">Enter results by hand (bulk or back-dated)</summary>${viewAdd(ctx, cls)}</details>
+  <div class="filter-row" style="margin-top:14px"><button class="button button-danger" data-act="clear-tab" data-name="exams">Clear this tab: all sheets and results</button></div>`;
+}
+
+/** The "Exam" tab inside one module's page. Same stored sheets as the Exams tab. */
+export function renderModuleExam(ctx, m) {
+  load(); prepare(ctx);
+  const cls = clsOf(), d = load();
+  if (!cls) return '';
+  const exams = R.examsFor(d, cls.id, m.year, m.semester);
+  const mm = ctx.modules().find((x) => x.id === m.id) || m;
+  return `${ui.review && ui.review.moduleId === m.id ? reviewPanel(ctx, cls) : ''}
+  <div class="panel"><div class="panel-head"><div><div class="panel-title">Exam results · ${ctx.esc(m.name)}</div><div class="panel-subtitle">Year ${m.year} · Semester ${m.semester}. Result sheets added here also show in Results &amp; Rankings → Exams.</div></div></div>
+  ${selfBar(ctx, d)}
+  ${exams.map((ex) => `<div class="table-wrap" style="margin-bottom:10px"><table class="data-table"><thead><tr><th colspan="5">${ctx.esc(ex.name)}</th></tr><tr><th>Module code</th><th>Module</th><th>Result sheet</th><th>My result</th><th></th></tr></thead><tbody>${moduleExamRow(ctx, cls, mm, ex)}</tbody></table></div>`).join('')}
+  <div class="filter-row"><button class="button button-quiet" data-act="clear-module" data-mid="${ctx.esc(m.id)}">Clear this module's sheets and results</button><button class="button button-secondary" data-act="go-results">Open Results &amp; Rankings</button></div></div>`;
+}
+export function mountModuleExam(root, ctx) { bind(root, ctx); }
+
+function selfBar(ctx, d) {
+  const me = selfOf(d.activeClassId);
+  return `<div class="filter-row"><label class="form-help" for="selfIndex"><b>My index number</b></label><input class="filter-input" id="selfIndex" style="min-width:170px" value="${ctx.esc(d.selfIndex || '')}" placeholder="as printed on the result sheet"><button class="button button-secondary" data-act="self-save">Save</button>${d.selfIndex ? (me ? `<span class="tag">found: ${ctx.esc(me.name)}</span>` : '<span class="form-help">not seen in a result sheet yet</span>') : '<span class="form-help">Enter it so your row is highlighted and ranked</span>'}</div>`;
 }
 
 function viewClass(ctx, cls) {
   const { esc } = ctx;
-  const d = load(), students = R.classStudents(d, cls.id), me = selfOf(cls.id), mods = d.modules.filter((m) => m.classId === cls.id).sort((a, b) => a.year - b.year || a.semester - b.semester || a.code.localeCompare(b.code));
+  const d = load(), students = R.classStudents(d, cls.id), me = selfOf(cls.id);
   const stuRows = students.map((s) => `<tr ${me && s.id === me.id ? 'style="background:rgba(240,170,40,.16)"' : ''}><td>${esc(s.id)}</td><td>${esc(s.name)} ${me && s.id === me.id ? '<span class="tag">YOU</span>' : ''}</td><td class="row-actions"><button data-act="me" data-id="${esc(s.id)}" title="This is me">⭐</button><button data-act="stu-edit" data-id="${esc(s.id)}" title="Edit">✎</button><button data-act="stu-del" data-id="${esc(s.id)}" title="Remove (results are kept)">🗑</button></td></tr>`).join('');
-  const modRows = mods.map((m) => `<tr><td>Y${m.year} S${m.semester}</td><td>${esc(m.code)}</td><td>${esc(m.name)}</td><td>${m.credits}</td><td>${m.exempt ? 'Exempt' : m.gpa === false ? 'No' : 'Yes'}</td><td class="row-actions"><button data-act="mod-edit" data-code="${esc(m.code)}" title="Edit">✎</button></td></tr>`).join('');
-  const others = d.classes.length > 1 ? `<select class="select-small" data-class>${d.classes.map((c) => `<option value="${c.id}" ${c.id === cls.id ? 'selected' : ''}>${esc(c.program)} · ${esc(c.batch)}</option>`).join('')}</select>` : '';
-  return `
-  <div class="filter-row"><b>${esc(cls.program)} · batch ${esc(cls.batch)}</b> ${others}<button class="button button-quiet" data-act="new-class">＋ New degree / batch</button></div>
-  <div class="two-panels">
+  return `<p class="form-help">${esc(cls.program)}${cls.batch ? ' · ' + esc(cls.batch) : ''}. Students are added automatically from the result sheets you add (by index number). You can also add, fix or import them here. Module codes and credits come from your modules in the academic years menu.</p>
   <section class="panel"><div class="panel-head"><div class="panel-title">Class list · ${students.length} students</div></div>
-    <div class="form-grid"><div class="form-field"><label>Student ID</label><input id="sId"></div><div class="form-field"><label>Name</label><input id="sName"></div></div>
+    <div class="form-grid"><div class="form-field"><label>Index number</label><input id="sId"></div><div class="form-field"><label>Name (optional on sheets, shown if known)</label><input id="sName"></div></div>
     <div class="filter-row" style="margin-top:10px"><button class="button button-primary" data-act="stu-add">${ui.editStu ? 'Save student' : 'Add student'}</button>${ui.editStu ? '<button class="button button-quiet" data-act="stu-cancel">Cancel</button>' : ''}</div>
-    <div class="form-field" style="margin-top:12px"><label>Import class list (CSV or Excel with "Student ID" and "Name" columns)</label><input id="rosterFile" type="file" accept=".csv,.txt,.xlsx"></div>
+    <div class="form-field" style="margin-top:12px"><label>Optional: import a class list (CSV or Excel with "Student ID" and "Name" columns)</label><input id="rosterFile" type="file" accept=".csv,.txt,.xlsx"></div>
     ${ui.rosterPreview ? `<div class="panel" style="margin-top:10px"><b>${ui.rosterPreview.rows.length} students found</b>${ui.rosterPreview.problems.length ? `<ul>${ui.rosterPreview.problems.slice(0, 8).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}<div class="filter-row"><button class="button button-primary" data-act="roster-save">Import these students</button><button class="button button-quiet" data-act="roster-cancel">Cancel</button></div><p class="form-help">Existing IDs are skipped, never overwritten.</p></div>` : ''}
-    <div class="table-wrap" style="margin-top:12px;max-height:380px"><table class="data-table"><thead><tr><th>ID</th><th>Name</th><th></th></tr></thead><tbody>${stuRows || '<tr><td colspan="3">No students yet.</td></tr>'}</tbody></table></div></section>
-  <section class="panel"><div class="panel-head"><div class="panel-title">Modules · ${mods.length}</div></div>
-    <div class="form-grid"><div class="form-field"><label>Module code</label><input id="mCode" placeholder="ISC 1013" value="${esc(ui.editMod?.code || '')}"></div><div class="form-field"><label>Name</label><input id="mName" value="${esc(ui.editMod?.name || '')}"></div>
-    <div class="form-field"><label>Year</label><select id="mYear">${[1, 2, 3, 4].map((y) => `<option ${ui.editMod?.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></div><div class="form-field"><label>Semester</label><select id="mSem"><option ${ui.editMod?.semester === 1 ? 'selected' : ''}>1</option><option ${ui.editMod?.semester === 2 ? 'selected' : ''}>2</option></select></div>
-    <div class="form-field"><label>Credits (blank = last digit of code)</label><input id="mCredits" type="number" min="1" max="9" value="${ui.editMod?.credits ?? ''}"></div>
-    <div class="form-field"><label>Counts in GPA?</label><select id="mGpa"><option value="yes" ${ui.editMod?.gpa === false ? '' : 'selected'}>Yes (GPA module)</option><option value="no" ${ui.editMod?.gpa === false ? 'selected' : ''}>No (non-GPA module)</option><option value="exempt" ${ui.editMod?.exempt ? 'selected' : ''}>Exempted</option></select></div></div>
-    <div class="filter-row" style="margin-top:10px"><button class="button button-primary" data-act="mod-save">${ui.editMod ? 'Save module' : 'Add module'}</button></div>
-    <div class="table-wrap" style="margin-top:12px;max-height:380px"><table class="data-table"><thead><tr><th>Sem</th><th>Code</th><th>Name</th><th>Cr</th><th>GPA</th><th></th></tr></thead><tbody>${modRows || '<tr><td colspan="6">No modules yet.</td></tr>'}</tbody></table></div></section></div>`;
+    <div class="table-wrap" style="margin-top:12px;max-height:420px"><table class="data-table"><thead><tr><th>Index number</th><th>Name</th><th></th></tr></thead><tbody>${stuRows || '<tr><td colspan="3">No students yet. Add a result sheet in the Exams tab.</td></tr>'}</tbody></table></div></section>`;
 }
 
 function viewHistory(ctx, cls) {
@@ -271,78 +320,82 @@ function viewRules(ctx) {
   <section class="panel" style="margin-top:14px"><div class="panel-title">Audit log (latest 40)</div><div class="table-wrap" style="margin-top:8px;max-height:320px"><table class="data-table"><thead><tr><th>When</th><th>Action</th><th>Type</th><th>Item</th><th>Note</th></tr></thead><tbody>${audit || '<tr><td colspan="5">Nothing yet.</td></tr>'}</tbody></table></div></section>`;
 }
 
-function viewSetup(ctx) {
-  const { esc } = ctx;
-  return `<div class="panel"><div class="panel-head"><div><div class="panel-title">Set up your class</div><div class="panel-subtitle">One degree program and batch to start. You can add more later.</div></div></div>
-  <div class="form-grid"><div class="form-field"><label>Degree program</label><input id="cProgram" value="${esc(ctx.profile?.degree || '')}"></div><div class="form-field"><label>Academic batch</label><input id="cBatch" placeholder="e.g. 2023/2024"></div>
-  <div class="form-field"><label>University (optional)</label><input id="cUni" value="${esc(ctx.profile?.university || '')}"></div><div class="form-field"><label>Faculty (optional)</label><input id="cFac" value="${esc(ctx.profile?.faculty || '')}"></div></div>
-  <div class="filter-row" style="margin-top:12px"><button class="button button-primary" data-act="class-save">Create class</button></div>
-  <p class="form-help">Next: add your modules, import the class list, then mark which student is you. No student or result data is built into UniDesk.</p></div>`;
-}
-
 // ------------------------------------------------------------ public API
 
-export function renderResultsPage(ctx) {
-  load();
-  const cls = clsOf();
-  const body = !cls ? viewSetup(ctx) : { dashboard: viewDashboard, rankings: viewRankings, add: viewAdd, import: viewImport, class: viewClass, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab](ctx, cls);
-  const tabs = cls ? `<div class="tabs">${TABS.map(([k, l]) => `<button class="tab-btn ${ui.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>` : '';
-  return `${ctx.renderHeading('ACADEMICS', 'Results &amp; Rankings', 'Official GPA, module ranks and your class position, recalculated automatically.', '')}${tabs}<div id="resultsBody">${body}</div>`;
+const CLEAR = {
+  dashboard: ['Reset my index number', 'Forget my index number on this tab? Results stay saved.'],
+  rankings: ['Reset ranking history of this semester', 'Delete the saved ranking history of the selected semester? Results stay saved and current rankings are recalculated.'],
+  history: ['Clear all ranking history', 'Delete ALL saved ranking history? Results stay saved.'],
+  class: ['Clear the class list', 'Remove every student from the class list and hide their results? This also hides your own results until the sheets are added again.'],
+  rules: ['Reset settings to defaults', 'Reset tie, repeat and cap settings to their defaults?'],
+};
+
+/** Create the class automatically and keep the results modules in step with the app's modules. */
+function prepare(ctx) {
+  let d = load();
+  if (!d.classes.length) { const r = R.ensureClass(d, { program: ctx.profile?.degree, university: ctx.profile?.university, faculty: ctx.profile?.faculty }, new Date().toISOString()); d = r.db; }
+  const cid = d.activeClassId || d.classes[0].id;
+  const sy = R.syncModules(d, cid, ctx.modules(), new Date().toISOString());
+  if (sy.db !== d || d !== db) { db = sy.db; persist(ctx); }
 }
 
-export function mountResultsPage(root, ctx) {
+export function renderResultsPage(ctx) {
+  load(); prepare(ctx);
+  const cls = clsOf(), d = load();
+  if (ui.tab === 'add' || ui.tab === 'import') ui.tab = 'exams';
+  const view = { dashboard: viewDashboard, rankings: viewRankings, exams: viewExams, class: viewClass, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab];
+  const clear = CLEAR[ui.tab] ? `<div class="filter-row" style="margin-top:18px"><button class="button button-danger" data-act="clear-tab" data-name="${ui.tab}">${CLEAR[ui.tab][0]}</button></div>` : '';
+  const tabs = `<div class="tabs">${TABS.map(([k, l]) => `<button class="tab-btn ${ui.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>`;
+  return `${ctx.renderHeading('ACADEMICS', 'Results &amp; Rankings', 'Official GPA, module ranks and your class position, recalculated automatically.', '')}${selfBar(ctx, d)}${tabs}<div id="resultsBody">${view(ctx, cls)}${clear}</div>`;
+}
+
+export function mountResultsPage(root, ctx) { bind(root, ctx); }
+
+function bind(root, ctx) {
   const { toast } = ctx;
-  const cls = clsOf();
   const $ = (s) => root.querySelector(s);
   const val = (id) => ($(id) ? $(id).value : '');
   const reload = () => ctx.rerender();
   const now = () => new Date().toISOString();
+  const cid = () => load().activeClassId;
+  const appMod = (id) => ctx.modules().find((m) => m.id === id);
 
-  root.onchange = async (e) => {
-    const t = e.target;
-    if (t.matches('[data-sem]')) { const [y, s] = t.value.split('-').map(Number); ui.year = y; ui.sem = s; ui.modCode = null; ui.problems = null; return reload(); }
-    if (t.matches('[data-mod]')) { ui.modCode = t.value; ui.editId = null; ui.problems = null; return reload(); }
-    if (t.matches('[data-class]')) { db = { ...load(), activeClassId: t.value }; persist(ctx); ui.year = ui.sem = ui.modCode = null; return reload(); }
-    if (t.matches('[data-set]')) { const key = t.dataset.set; db = { ...load(), settings: { ...load().settings, [key]: t.value || null } }; persist(ctx); return commit(ctx, load(), 'Setting changed: ' + key, cls?.id); }
-    if (t.id === 'rMarks' && $('#rGuide')) { const g = suggestGradeForMarks(t.value); $('#rGuide').textContent = g ? `Examiner guideline for ${t.value}%: ${g}. Choose the grade the university awarded.` : 'Marks never become a grade automatically.'; return undefined; }
-    if (t.id === 'impFile' && t.files[0]) return startImport(t.files[0]);
-    if (t.id === 'rosterFile' && t.files[0]) return startRoster(t.files[0]);
-    if (t.id === 'restoreFile' && t.files[0]) {
-      const p = R.parseBackup(await t.files[0].text());
-      if (!p.ok) return toast(p.error, 'error');
-      if (!window.confirm('Restoring replaces ALL results data currently stored in UniDesk. Continue?')) return undefined;
-      db = p.db; persist(ctx); toast('Results backup restored'); return reload();
-    }
-    if (t.matches('[data-pick]')) { const i = Number(t.dataset.pick); if (t.checked) ui.review.picked.add(i); else ui.review.picked.delete(i); return undefined; }
-    if (t.matches('[data-f]')) { // user corrected an extracted value: re-check the row
-      const rv = ui.review, i = Number(t.dataset.i), f = t.dataset.f, row = rv.extracted[i];
-      if (f === 'matchedStudentId') { row.studentId = t.value; row.studentName = ''; row.confidence = 1; row.flags = []; } else row[f] = t.value.trim();
-      row.confidence = 1; row.flags = [];
-      rv.rows = buildReview(load(), cls.id, rv.extracted, { moduleCode: rv.moduleCode });
-      rv.rows.forEach((r) => { if (r.status === 'ok' || r.status === 'check') rv.picked.add(r.index); });
-      return reload();
-    }
-    return undefined;
-  };
+  /** The database as the review screen should see it: with this sheet's module present, even before anything is saved. */
+  function dbForReview(rv) {
+    const m = appMod(rv.moduleId);
+    if (!m || !rv.moduleCode) return load();
+    const r = R.upsertModule(load(), { classId: cid(), code: rv.moduleCode, name: m.name, year: m.year, semester: m.semester }, now());
+    return r.ok ? r.db : load();
+  }
+  function rebuild(rv) {
+    rv.rows = buildReview(dbForReview(rv), cid(), rv.extracted.map((r) => ({ ...r, moduleCode: rv.moduleCode, examType: rv.examName, attempt: rv.attempt })), { moduleCode: rv.moduleCode, allowNew: true });
+    const keep = new Set([...rv.picked].filter((i) => rv.rows[i] && !['unmatched', 'invalid', 'duplicate', 'missing'].includes(rv.rows[i].status)));
+    rv.rows.forEach((r) => { if (r.status === 'ok' || r.status === 'new') keep.add(r.index); });
+    rv.picked = keep;
+  }
 
-  async function startImport(file) {
-    const rv = { fileName: file.name, file, moduleCode: val('#impModule'), picked: new Set(), extracted: [], rows: [] };
+  async function startSheet(file, mid, examName) {
+    const m = appMod(mid), d = load();
+    if (!m) return toast('Module not found.', 'error');
+    const exam = R.examsFor(d, cid(), m.year, m.semester).find((e) => e.name === examName) || R.examsFor(d, cid(), m.year, m.semester)[0];
+    const ext = file.name.toLowerCase().split('.').pop();
+    if (file.type.startsWith('image/')) return toast('Images need OCR, which is not part of this version. Please use the PDF, CSV or Excel result sheet, or enter the results by hand.', 'error');
     try {
-      const ext = file.name.toLowerCase().split('.').pop();
-      const roster = R.classStudents(load(), cls.id);
-      if (!roster.length) return toast('Add the class list first so students can be matched by ID.', 'error');
-      let res;
-      if (file.type.startsWith('image/')) return toast('Images need OCR, which is not part of this version. Use a PDF/CSV/Excel result sheet or enter the results by hand.', 'error');
-      if (ext === 'pdf') res = resultsFromLines(await ctx.readPdfLines(file), roster, { moduleCode: rv.moduleCode });
-      else if (ext === 'xlsx') res = resultsFromTable(readXlsx(new Uint8Array(await file.arrayBuffer()), ctx.zip), { moduleCode: rv.moduleCode });
-      else res = resultsFromTable(parseCsv(await file.text()), { moduleCode: rv.moduleCode });
-      if (res.problems.length) toast(res.problems[0], 'error');
-      if (!res.rows.length) return undefined;
-      rv.extracted = res.rows;
-      rv.rows = buildReview(load(), cls.id, rv.extracted, { moduleCode: rv.moduleCode });
-      rv.rows.forEach((r) => { if (r.status === 'ok') rv.picked.add(r.index); });
-      ui.review = rv; return reload();
-    } catch (err) { console.warn(err); return toast('Could not read this file. If it is a scanned PDF it has no text to read (needs OCR).', 'error'); }
+      let lines = [], res;
+      const detected0 = detectModuleCode(file.name, []);
+      if (ext === 'pdf') lines = await ctx.readPdfLines(file);
+      const det = detectModuleCode(file.name, lines);
+      const code = m.code || det.code;
+      if (ext === 'pdf') res = resultsFromLinesOpen(lines, { moduleCode: code, selfIndex: d.selfIndex });
+      else if (ext === 'xlsx') res = resultsFromTable(readXlsx(new Uint8Array(await file.arrayBuffer()), ctx.zip), { moduleCode: code });
+      else res = resultsFromTable(parseCsv(await file.text()), { moduleCode: code });
+      if (!res.rows.length) return toast(res.problems[0] || 'No results found in this file.', 'error');
+      const rv = { moduleId: m.id, moduleName: m.name, moduleCode: code, examName: exam.name, attempt: exam.attempt || 1, file, fileName: file.name, extracted: res.rows, rows: [], picked: new Set(), warn: '', codeNote: m.code ? 'Taken from the module.' : det.code ? `Detected from the ${det.fromName ? 'file name' : 'sheet'}. Change it if wrong.` : 'No code found in the file or its name. Type it here.' };
+      if (m.code && det.code && R.studentKey(det.code) !== R.studentKey(m.code)) rv.warn = `This sheet looks like ${det.code} but the module is ${m.code}. Check you chose the right module.`;
+      if (det.conflict) rv.warn = `The file name says ${det.fromName} but the sheet says ${det.fromText}. Check the module code.`;
+      void detected0;
+      rebuild(rv); ui.review = rv; ui.tab = ui.tab === 'class' ? 'exams' : ui.tab; reload();
+    } catch (err) { console.warn(err); toast('Could not read this file. A scanned PDF has no text to read (needs OCR).', 'error'); }
   }
 
   async function startRoster(file) {
@@ -353,24 +406,74 @@ export function mountResultsPage(root, ctx) {
     } catch (err) { console.warn(err); toast('Could not read this file.', 'error'); }
   }
 
+  root.onchange = async (e) => {
+    const t = e.target, d = load();
+    if (t.matches('[data-sem]')) { const [y, s] = t.value.split('-').map(Number); ui.year = y; ui.sem = s; ui.modCode = null; ui.problems = null; return reload(); }
+    if (t.matches('[data-mod]')) { ui.modCode = t.value; ui.editId = null; ui.problems = null; return reload(); }
+    if (t.matches('[data-set]')) { const key = t.dataset.set; db = { ...d, settings: { ...d.settings, [key]: t.value || null } }; return commit(ctx, db, 'Setting changed: ' + key, cid()); }
+    if (t.id === 'rMarks' && $('#rGuide')) { const g = suggestGradeForMarks(t.value); $('#rGuide').textContent = g ? `Examiner guideline for ${t.value}%: ${g}. Choose the grade the university awarded.` : 'Marks never become a grade automatically.'; return undefined; }
+    if (t.matches('[data-sheet-file]') && t.files[0]) { const f = t.files[0], mid = t.dataset.mid, ex = t.dataset.exam; t.value = ''; return startSheet(f, mid, ex); }
+    if (t.id === 'rosterFile' && t.files[0]) return startRoster(t.files[0]);
+    if (t.id === 'restoreFile' && t.files[0]) {
+      const p = R.parseBackup(await t.files[0].text());
+      if (!p.ok) return toast(p.error, 'error');
+      if (!window.confirm('Restoring replaces ALL results data currently stored in UniDesk. Continue?')) return undefined;
+      db = p.db; persist(ctx); toast('Results backup restored'); return reload();
+    }
+    if (t.matches('[data-pick]')) { const i = Number(t.dataset.pick); if (t.checked) ui.review.picked.add(i); else ui.review.picked.delete(i); return undefined; }
+    if (t.id === 'rvCode') { ui.review.moduleCode = t.value.trim().toUpperCase(); ui.review.warn = ''; rebuild(ui.review); return reload(); }
+    if (t.matches('[data-f]')) {
+      const rv = ui.review, i = Number(t.dataset.i), f = t.dataset.f, row = rv.extracted[i];
+      row[f] = t.value.trim(); row.confidence = 1; row.flags = []; if (f === 'studentId') row.studentName = row.studentName || '';
+      rebuild(rv); return reload();
+    }
+    return undefined;
+  };
+
   root.onclick = async (e) => {
     const tab = e.target.closest('[data-tab]');
     if (tab) { ui.tab = tab.dataset.tab; ui.problems = null; ui.editId = null; return reload(); }
     const b = e.target.closest('[data-act]');
     if (!b) return undefined;
-    const act = b.dataset.act, d = load();
+    const act = b.dataset.act, d = load(), cls = clsOf();
     const sem = cls ? pickSemester(cls.id) : null;
 
-    if (act === 'class-save') {
-      const r = R.addClass(d, { program: val('#cProgram'), batch: val('#cBatch'), university: val('#cUni'), faculty: val('#cFac') }, now());
-      return r.ok ? commit(ctx, r.db, 'Class created', null) : toast(r.errors[0].message, 'error');
+    if (act === 'self-save') { const r = R.setSelfIndex(d, val('#selfIndex'), now()); return commit(ctx, r.db, 'My index number set', cid()); }
+    if (act === 'go-results') { ui.tab = 'exams'; return ctx.goResults(); }
+    if (act === 'set-code') {
+      const inp = root.querySelector(`[data-code-input="${b.dataset.mid}"]`), code = (inp ? inp.value : '').trim().toUpperCase();
+      const m = appMod(b.dataset.mid);
+      if (!m) return undefined;
+      if (!/^[A-Z]{3}\s?\d{4}$/.test(code)) return toast('A module code is three letters and four digits, like IIC 1082.', 'error');
+      ctx.setModuleCode(m.id, code.replace(/^([A-Z]{3})\s?(\d{4})$/, '$1 $2')); toast('Module code saved'); return reload();
     }
-    if (act === 'new-class') {
-      const program = window.prompt('Degree program', cls.program); if (!program) return undefined;
-      const batch = window.prompt('Academic batch (e.g. 2024/2025)'); if (!batch) return undefined;
-      const r = R.addClass(d, { program, batch }, now());
+    if (act === 'exam-add') {
+      const y = Number(b.dataset.y), s = Number(b.dataset.s), name = val(`#exName-${y}-${s}`);
+      const r = R.addExam(d, { classId: cid(), year: y, semester: s, name }, now());
+      return r.ok ? commit(ctx, r.db, 'Exam added', null) : toast(r.errors[0].message, 'error');
+    }
+    if (act === 'sheet-remove') {
+      if (!window.confirm('Remove this result sheet and the results that came from it for this module? (kept in the audit log)')) return undefined;
+      const m = appMod(b.dataset.mid);
+      const r = R.clearResults(d, cid(), { sheetId: b.dataset.sheet, moduleCode: m ? m.code : '', examName: b.dataset.exam }, now());
+      return commit(ctx, r.db, 'Result sheet removed', cid());
+    }
+    if (act === 'clear-module') {
+      if (!window.confirm('Remove all result sheets and results of this module? (kept in the audit log)')) return undefined;
+      const m = appMod(b.dataset.mid); if (!m || !m.code) return undefined;
+      return commit(ctx, R.clearResults(d, cid(), { moduleCode: m.code }, now()).db, 'Module results cleared', cid());
+    }
+    if (act === 'clear-sem') {
+      if (!window.confirm('Remove all result sheets and results of this semester? (kept in the audit log)')) return undefined;
+      return commit(ctx, R.clearResults(d, cid(), { year: Number(b.dataset.y), semester: Number(b.dataset.s) }, now()).db, 'Semester results cleared', cid());
+    }
+    if (act === 'clear-tab') {
+      const name = b.dataset.name;
+      const msg = name === 'exams' ? 'Remove ALL result sheets and results? (kept in the audit log; ranking history is not touched)' : CLEAR[name][1];
+      if (!window.confirm(msg)) return undefined;
+      const r = R.clearTab(d, cid(), name, name === 'rankings' && sem ? { year: sem.year, semester: sem.semester } : {}, now());
       if (!r.ok) return toast(r.errors[0].message, 'error');
-      r.db.activeClassId = r.id; return commit(ctx, r.db, 'Class created', null);
+      toast('Cleared'); return commit(ctx, r.db, name === 'exams' || name === 'class' ? 'Data cleared' : '', name === 'exams' || name === 'class' ? cid() : null);
     }
     if (act === 'stu-add') {
       const r = ui.editStu ? R.updateStudent(d, cls.id, ui.editStu, { id: val('#sId'), name: val('#sName') }, now()) : R.addStudent(d, { classId: cls.id, id: val('#sId'), name: val('#sName') }, now());
@@ -380,23 +483,17 @@ export function mountResultsPage(root, ctx) {
     if (act === 'stu-edit') { const s = d.students.find((x) => R.studentKey(x.id) === R.studentKey(b.dataset.id) && x.classId === cls.id); ui.editStu = s.id; reload(); $('#sId').value = s.id; $('#sName').value = s.name; return undefined; }
     if (act === 'stu-cancel') { ui.editStu = null; return reload(); }
     if (act === 'stu-del') { if (!window.confirm('Remove this student from the class list? Their saved results are kept but no longer ranked.')) return undefined; const r = R.removeStudent(d, cls.id, b.dataset.id, now()); return r.ok ? commit(ctx, r.db, 'Student removed', cls.id) : toast(r.errors[0].message, 'error'); }
-    if (act === 'me') { const r = R.setSelf(d, cls.id, b.dataset.id, now()); return r.ok ? commit(ctx, r.db, 'My student record set', cls.id) : toast(r.errors[0].message, 'error'); }
+    if (act === 'me') { const r = R.setSelfIndex(d, b.dataset.id, now()); return commit(ctx, r.db, 'My index number set', cls.id); }
     if (act === 'roster-cancel') { ui.rosterPreview = null; return reload(); }
     if (act === 'roster-save') { const r = R.importStudents(d, cls.id, ui.rosterPreview.rows, now()); ui.rosterPreview = null; toast(`${r.added.length} added, ${r.skipped.length} already existed${r.invalid.length ? `, ${r.invalid.length} invalid` : ''}`); return commit(ctx, r.db, 'Class list imported', cls.id); }
-    if (act === 'mod-edit') { ui.editMod = d.modules.find((m) => m.classId === cls.id && m.code === b.dataset.code); return reload(); }
-    if (act === 'mod-save') {
-      const g = val('#mGpa');
-      const r = R.upsertModule(d, { classId: cls.id, code: val('#mCode'), name: val('#mName'), year: Number(val('#mYear')), semester: Number(val('#mSem')), credits: val('#mCredits'), gpa: g !== 'no', exempt: g === 'exempt' }, now());
-      if (!r.ok) return toast(r.errors[0].message, 'error');
-      ui.editMod = null; return commit(ctx, r.db, 'Module changed', cls.id);
-    }
     if (act === 'add-one' || act === 'add-bulk') {
       const base = { classId: cls.id, moduleCode: ui.modCode, examType: val('#rExamType'), examName: val('#rExamName'), date: val('#rDate'), attempt: val('#rAttempt') };
       let rows;
       if (act === 'add-one') rows = [{ ...base, studentId: val('#rStudent'), grade: val('#rGrade'), marks: val('#rMarks'), ca: val('#rCa'), esa: val('#rEsa') }];
       else rows = val('#bulk').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const [studentId, grade, marks] = l.split(/[,;\t]/).map((x) => x.trim()); return { ...base, studentId, grade, marks: marks || '' }; });
       if (!rows.length) return toast('Nothing to save.', 'error');
-      const r = R.addResults(d, rows, { source: act === 'add-one' ? 'manual' : 'bulk', at: now() });
+      const adopt = R.adoptStudents(d, cls.id, rows.map((r) => ({ id: r.studentId })).filter((r) => r.id), now());
+      const r = R.addResults(adopt.db, rows, { source: act === 'add-one' ? 'manual' : 'bulk', at: now() });
       if (!r.ok) { ui.problems = r.problems; return reload(); }
       ui.problems = null; toast(`${r.saved.length} result${r.saved.length === 1 ? '' : 's'} saved. Rankings updated.`);
       return commit(ctx, r.db, `${ui.modCode}: ${r.saved.length} result${r.saved.length === 1 ? '' : 's'} added${rows[0].date ? ' (exam ' + rows[0].date + ')' : ''}`, cls.id);
@@ -414,16 +511,23 @@ export function mountResultsPage(root, ctx) {
     if (act === 'open-original') { const f = ui.review?.file; if (f) { const url = URL.createObjectURL(f); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); } return undefined; }
     if (act === 'import-cancel') { ui.review = null; return reload(); }
     if (act === 'import-save') {
-      const rv = ui.review, rows = confirmedRows(rv.rows, [...rv.picked]).map((r) => ({ ...r, classId: cls.id }));
-      if (!rows.length) return toast('Tick at least one valid row first.', 'error');
-      const res = R.addResults(d, rows, { source: 'import', at: now(), onlyValid: true, note: `Imported from ${rv.fileName}` });
+      const rv = ui.review;
+      if (!rv.moduleCode || !/^[A-Za-z]{3}\s?\d{4}$/.test(rv.moduleCode)) return toast('Enter the module code first (three letters and four digits).', 'error');
+      if (rv.warn && !window.confirm(`${rv.warn}\n\nSave anyway?`)) return undefined;
+      const m = appMod(rv.moduleId);
+      const picked = confirmedRows(rv.rows, [...rv.picked]);
+      if (!picked.length) return toast('Tick at least one valid row first.', 'error');
+      if (!m.code) ctx.setModuleCode(m.id, rv.moduleCode.replace(/^([A-Za-z]{3})\s?(\d{4})$/, (x, a, n) => `${a.toUpperCase()} ${n}`));
+      let nd = dbForReview(rv);
+      nd = R.adoptStudents(nd, cid(), rv.rows.filter((r) => rv.picked.has(r.index) && r.matchedStudentId).map((r) => ({ id: r.matchedStudentId, name: r.studentName }))).db;
+      const res = R.addResults(nd, picked.map((r) => ({ ...r, classId: cid(), examType: rv.examName, attempt: rv.attempt })), { source: 'import', at: now(), onlyValid: true, note: `Imported from ${rv.fileName}` });
       if (!res.saved.length) return toast('Nothing could be saved. Check the highlighted rows.', 'error');
       const docId = `doc_${Date.now()}`;
       try { await keepDoc(docId, rv.file); } catch (err) { console.warn('Original not stored', err); }
-      res.db.imports.push({ id: docId, name: rv.fileName, at: now(), rows: res.saved.length, classId: cls.id });
-      const skipped = rows.length - res.saved.length;
+      const sh = R.addSheet(res.db, { classId: cid(), moduleCode: rv.moduleCode, examName: rv.examName, year: m.year, semester: m.semester, fileName: rv.fileName, docId, rows: res.saved.length }, now());
+      const skipped = picked.length - res.saved.length;
       ui.review = null; toast(`${res.saved.length} results saved${skipped ? `, ${skipped} skipped` : ''}. Rankings updated.`);
-      return commit(ctx, res.db, `Imported ${res.saved.length} results from ${rv.fileName}`, cls.id);
+      return commit(ctx, sh.db, `${rv.moduleCode} ${rv.examName}: ${res.saved.length} results imported`, cid());
     }
 
     const stamp = now();
@@ -440,7 +544,7 @@ export function mountResultsPage(root, ctx) {
       return download(`module-${ui.modCode.replace(/\W+/g, '')}.pdf`, moduleRankingPdf(calc, mr, meta, me ? me.id : null, stamp));
     }
     if (act === 'pdf-me') {
-      if (!me) return toast('Choose which student is you first (Class & modules).', 'error');
+      if (!me) return toast('Enter your index number first (top of this page).', 'error');
       const semesters = R.semestersOf(d, cls.id).map((s) => { const calc = R.computeSemester(d, cls.id, s.year, s.semester); const pos = personalPosition(calc.ranking, me.id); return { ...s, calc: calc.mySgpa, rank: pos.ranked ? `${pos.rank} of ${pos.total}` : '' }; });
       return download('my-academic-report.pdf', studentReportPdf({ student: me, program: cls.program, batch: cls.batch, semesters, cgpa: R.computeCgpa(d, cls.id, me.id) }, stamp));
     }

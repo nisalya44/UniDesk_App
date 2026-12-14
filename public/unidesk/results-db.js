@@ -23,7 +23,7 @@ export const DB_VERSION = 1;
 export const EXAM_TYPES = Object.freeze(['End-Semester (ESA)', 'Continuous Assessment (CA)', 'Repeat / Supplementary', 'Other']);
 
 export function emptyDb() {
-  return { version: DB_VERSION, seq: 0, activeClassId: null, selfStudentId: null, classes: [], students: [], modules: [], results: [], audit: [], snapshots: [], imports: [], settings: { tieRule: POLICY.unspecified.tieRule.value, repeatGradeCap: POLICY.unspecified.repeatGradeCap.value, repeatAttemptRule: POLICY.unspecified.repeatAttemptRule.value } };
+  return { version: DB_VERSION, seq: 0, activeClassId: null, selfStudentId: null, classes: [], students: [], modules: [], results: [], audit: [], snapshots: [], imports: [], exams: [], sheets: [], selfIndex: '', settings: { tieRule: POLICY.unspecified.tieRule.value, repeatGradeCap: POLICY.unspecified.repeatGradeCap.value, repeatAttemptRule: POLICY.unspecified.repeatAttemptRule.value } };
 }
 
 /** Student ids are matched ignoring case, spaces and punctuation: "ict/21/001" = "ICT 21 001". */
@@ -350,5 +350,145 @@ export function parseBackup(text) {
   if (!db || typeof db !== 'object') return { ok: false, error: 'This is not a UniDesk results backup.' };
   for (const t of ['classes', 'students', 'modules', 'results', 'audit', 'snapshots', 'imports']) if (!Array.isArray(db[t])) return { ok: false, error: `The backup is missing the "${t}" table.` };
   if (Number(db.version) > DB_VERSION) return { ok: false, error: 'This backup was made by a newer version of UniDesk.' };
-  return { ok: true, db: { ...emptyDb(), ...db, settings: { ...emptyDb().settings, ...(db.settings || {}) } } };
+  return { ok: true, db: { ...emptyDb(), ...db, exams: db.exams || [], sheets: db.sheets || [], settings: { ...emptyDb().settings, ...(db.settings || {}) } } };
+}
+
+// ---------------------------------------------------------------- v2: no class list needed, exams, result sheets, per-tab clearing
+
+/** Create the class automatically the first time results are used. */
+export function ensureClass(db, { program, batch = '', university = '', faculty = '' }, at) {
+  if (db.classes.length) return { ok: true, db, id: db.activeClassId || db.classes[0].id };
+  const d = clone(db);
+  const cls = { id: nextId(d, 'c'), program: String(program || 'My degree').trim(), batch: String(batch || 'Current batch').trim(), university, faculty };
+  d.classes.push(cls); d.activeClassId = cls.id;
+  log(d, 'add', 'class', cls.id, null, cls, 'auto', at);
+  return { ok: true, db: d, id: cls.id };
+}
+
+/** Store my own index number. It does not have to be on a class list yet: result sheets create the students. */
+export function setSelfIndex(db, id, at) {
+  const d = clone(db);
+  const clean = cleanStudentId(id);
+  const before = d.selfIndex;
+  d.selfIndex = clean;
+  d.selfStudentId = clean || null;
+  log(d, 'set-self', 'student', clean || '(cleared)', before, clean, '', at);
+  return { ok: true, db: d };
+}
+
+/** Add students found in result sheets (index number, optional name). Existing ids are left alone. */
+export function adoptStudents(db, classId, rows, at) {
+  const d = clone(db);
+  const added = [];
+  for (const r of rows) {
+    const sid = cleanStudentId(r.id);
+    if (!sid || d.students.some((s) => s.classId === classId && studentKey(s.id) === studentKey(sid))) {
+      // a previously removed student comes back when a sheet mentions them again
+      const old = d.students.find((s) => s.classId === classId && studentKey(s.id) === studentKey(sid) && s.removed);
+      if (old) { old.removed = false; added.push(old.id); }
+      const cur = d.students.find((s) => s.classId === classId && studentKey(s.id) === studentKey(sid));
+      if (cur && r.name && (!cur.name || cur.name === cur.id)) cur.name = String(r.name).trim();
+      continue;
+    }
+    const stu = { id: sid, name: String(r.name || '').trim() || sid, classId, removed: false };
+    d.students.push(stu); added.push(sid);
+    log(d, 'add', 'student', sid, null, stu, 'from result sheet', at);
+  }
+  return { ok: true, db: d, added };
+}
+
+/** Keep the results modules in step with the modules in the main app. Only modules with a usable code are added. */
+export function syncModules(db, classId, appModules, at) {
+  let d = db;
+  const unusable = [];
+  for (const m of appModules) {
+    const code = String(m.code || '').trim();
+    if (!moduleKey(code) || creditsFromCode(code) === null && !(Number(m.credits) > 0)) { unusable.push(m); continue; }
+    const have = d.modules.find((x) => x.classId === classId && moduleKey(x.code) === moduleKey(code));
+    if (have && have.name === m.name && have.year === m.year && have.semester === m.semester) continue;
+    const r = upsertModule(d, { classId, code, name: m.name, year: m.year, semester: m.semester, credits: have ? have.credits : m.credits, gpa: have ? have.gpa : true, exempt: have ? have.exempt : false }, at);
+    if (r.ok) d = r.db;
+  }
+  return { db: d, unusable };
+}
+
+export const defaultExamName = (semester) => `End Semester Exam Semester ${semester}`;
+
+/** Exams of a semester: the built-in End Semester exam plus any the user added. */
+export function examsFor(db, classId, year, semester) {
+  const custom = db.exams.filter((e) => e.classId === classId && e.year === year && e.semester === semester && !e.removed);
+  return [{ id: `default-${year}-${semester}`, name: defaultExamName(semester), year, semester, builtIn: true, attempt: 1 }, ...custom];
+}
+
+export function addExam(db, { classId, year, semester, name, attempt = 2 }, at) {
+  const nm = String(name || '').trim();
+  if (!nm) return { ok: false, errors: [err('name', 'Exam name is required.', 'required')] };
+  if (examsFor(db, classId, year, semester).some((e) => e.name.toLowerCase() === nm.toLowerCase())) return { ok: false, errors: [err('name', 'This exam already exists in this semester.', 'duplicate')] };
+  const d = clone(db);
+  const ex = { id: nextId(d, 'x'), classId, year, semester, name: nm, attempt: Number(attempt) || 2 };
+  d.exams.push(ex); log(d, 'add', 'exam', ex.id, null, ex, '', at);
+  return { ok: true, db: d, exam: ex };
+}
+
+/** Result sheets are stored once. The Exams tab and the module's own Exam tab both read this same list. */
+export function addSheet(db, { classId, moduleCode, examName, year, semester, fileName, docId, rows }, at) {
+  const d = clone(db);
+  const sh = { id: nextId(d, 's'), classId, moduleCode: String(moduleCode).toUpperCase(), examName, year, semester, fileName, docId: docId || null, rows: rows || 0, at: at || new Date().toISOString(), removed: false };
+  d.sheets.push(sh); d.imports.push({ id: sh.id, name: fileName, at: sh.at, rows: sh.rows, classId });
+  log(d, 'add', 'sheet', sh.id, null, { moduleCode: sh.moduleCode, fileName, rows: sh.rows }, '', at);
+  return { ok: true, db: d, sheet: sh };
+}
+export const sheetsFor = (db, classId, moduleCode, examName) => db.sheets.filter((s) => s.classId === classId && !s.removed && moduleKey(s.moduleCode) === moduleKey(moduleCode) && (examName === undefined || s.examName === examName));
+
+/** Soft-delete results (kept in the audit trail). scope: { year, semester, moduleCode, sheetId } - all optional. */
+export function clearResults(db, classId, scope = {}, at) {
+  const d = clone(db);
+  let n = 0;
+  for (const r of d.results) {
+    if (r.classId !== classId || r.deleted) continue;
+    if (scope.year !== undefined && r.year !== scope.year) continue;
+    if (scope.semester !== undefined && r.semester !== scope.semester) continue;
+    if (scope.moduleCode && moduleKey(r.moduleCode) !== moduleKey(scope.moduleCode)) continue;
+    if (scope.examName && r.examType !== scope.examName) continue;
+    r.deleted = true; n++;
+  }
+  for (const sh of d.sheets) {
+    if (sh.classId !== classId || sh.removed) continue;
+    if (scope.sheetId && sh.id !== scope.sheetId) continue;
+    if (scope.year !== undefined && sh.year !== scope.year) continue;
+    if (scope.semester !== undefined && sh.semester !== scope.semester) continue;
+    if (scope.moduleCode && moduleKey(sh.moduleCode) !== moduleKey(scope.moduleCode)) continue;
+    if (scope.examName && sh.examName !== scope.examName) continue;
+    sh.removed = true;
+  }
+  log(d, 'clear', 'results', JSON.stringify(scope), { count: n }, null, 'cleared by user', at);
+  return { ok: true, db: d, count: n };
+}
+
+/**
+ * Clear or reset ONE tab's data without touching the others.
+ *   exams     all result sheets and results of the class (soft-deleted, kept in audit)
+ *   class     student list (their results are hidden too)
+ *   history   ranking snapshots
+ *   rankings  ranking snapshots of one semester (scope.year/semester) or all
+ *   dashboard my index number
+ *   rules     settings back to defaults
+ */
+export function clearTab(db, classId, tab, scope = {}, at) {
+  let d = clone(db);
+  if (tab === 'exams') d = clearResults(d, classId, {}, at).db;
+  else if (tab === 'class') {
+    d.students.forEach((s) => { if (s.classId === classId) s.removed = true; });
+    d = clearResults(d, classId, {}, at).db;
+    d.selfStudentId = null;
+    log(d, 'clear', 'students', classId, null, null, 'class list cleared', at);
+  } else if (tab === 'history' || tab === 'rankings') {
+    const prefix = scope.year !== undefined && tab === 'rankings' ? `${classId}|${scope.year}-${scope.semester}` : `${classId}|`;
+    const before = d.snapshots.length;
+    d.snapshots = d.snapshots.filter((s) => !s.scopeKey.startsWith(prefix));
+    log(d, 'clear', 'snapshots', prefix, { count: before - d.snapshots.length }, null, '', at);
+  } else if (tab === 'dashboard') { d.selfIndex = ''; d.selfStudentId = null; log(d, 'clear', 'self', '', null, null, '', at); }
+  else if (tab === 'rules') { d.settings = emptyDb().settings; log(d, 'reset', 'settings', '', null, d.settings, '', at); }
+  else return { ok: false, errors: [err('tab', 'Unknown tab.', 'invalid')] };
+  return { ok: true, db: d };
 }

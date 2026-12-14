@@ -10,7 +10,7 @@
  * - Everything runs on this computer. Images need OCR, which is not part of this build (see README of the feature).
  */
 import { normalizeGrade, moduleKey, parseModuleCode, suggestGradeForMarks } from './gpa-rules.js';
-import { matchStudent, studentKey, cleanStudentId, validateResult } from './results-db.js';
+import { matchStudent, studentKey, cleanStudentId, validateResult, classStudents } from './results-db.js';
 
 // ---------------------------------------------------------------- CSV / table helpers
 
@@ -173,13 +173,63 @@ export function resultsFromLines(lines, roster, ctx = {}) {
   return { rows: out, problems: out.length ? [] : ['No lines contained a student from the class list.'] };
 }
 
+// ---------------------------------------------------------------- sheets without a class list
+
+/** Module code from the file name ("IIC1082 Computer Organization.pdf") or from the text of the sheet. File name first, then the first lines. */
+export function detectModuleCode(fileName, lines = []) {
+  const find = (text) => { for (const m of String(text).matchAll(MODULE_CODE)) { const c = parseModuleCode(m[0]); if (c) return c.code; } return ''; };
+  const fromText = find(lines.slice(0, 40).join(' \n '));
+  const fromName = find(String(fileName || '').replace(/[_.-]/g, ' '));
+  return { fromName, fromText, code: fromName || fromText, conflict: !!(fromName && fromText && moduleKey(fromName) !== moduleKey(fromText)) };
+}
+
+const idLike = (t) => {
+  if (!/^[A-Za-z0-9][A-Za-z0-9/\-_.]{3,}$/.test(t)) return false;
+  const digits = (t.match(/\d/g) || []).length;
+  if (digits < 3) return false;
+  if (/^\d+(\.\d+)?$/.test(t)) return /^\d{4,}$/.test(t); // pure numbers: 4+ digits only (marks are at most 100)
+  if (parseModuleCode(t)) return false;
+  return true;
+};
+
+/**
+ * Read result rows when NO class list exists yet. A row is a line that has an index-number-like token and a grade.
+ * The student's own index (selfIndex) is always accepted. The review screen is the safety net for everything else.
+ */
+export function resultsFromLinesOpen(lines, { moduleCode = '', selfIndex = '' } = {}) {
+  const selfKey = studentKey(selfIndex);
+  const out = [];
+  lines.forEach((raw, i) => {
+    const line = String(raw).replace(/\s+/g, ' ').trim();
+    if (!line) return;
+    let tokens = line.split(' ');
+    if (tokens.length > 2 && /^\d{1,4}[.)]?$/.test(tokens[0]) && tokens.slice(1).some(idLike)) tokens = tokens.slice(1); // serial number column
+    let idTok = selfKey ? tokens.find((t) => studentKey(t) === selfKey) : null;
+    if (!idTok) idTok = tokens.find(idLike);
+    if (!idTok) return;
+    const rest = tokens.filter((t) => t !== idTok).join(' ');
+    const grades = [...rest.matchAll(GRADE_TOKEN)].map((m) => m[1]);
+    if (!grades.length) return;
+    const flags = [];
+    const grade = grades[grades.length - 1];
+    if (grades.length > 1) flags.push('Several grade-like tokens on this line. Check the grade.');
+    const nums = [...rest.matchAll(/(?<![\w.])(\d{1,3}(?:\.\d+)?)(?![\w.])/g)].map((m) => Number(m[1])).filter((n) => n >= 0 && n <= 100);
+    let marks = '';
+    if (nums.length === 1) marks = String(nums[0]); else if (nums.length > 1) flags.push('Several numbers on this line. Marks left blank.');
+    const name = tokens.filter((t) => t !== idTok && /^[A-Za-z][A-Za-z.'-]+$/.test(t) && t.length > 1 && !/^(A\+|A-|A|B\+|B-|B|C\+|C-|C|D|E|N|W)$/.test(t)).join(' ');
+    out.push({ line: i + 1, sourceText: line, studentId: cleanStudentId(idTok), studentName: name.length > 3 ? name : '', moduleCode, grade, marks, ca: '', esa: '', confidence: 0.85 - 0.15 * flags.length, flags, isSelf: !!selfKey && studentKey(idTok) === selfKey });
+  });
+  return { rows: out, problems: out.length ? [] : ['No lines with an index number and a grade were found. If this is a scanned image it has no text to read.'] };
+}
+
 // ---------------------------------------------------------------- review screen model
 
 /**
  * Check every extracted row against the database and say what the user must look at.
  * status: ok | check (uncertain) | unmatched | missing | duplicate | invalid
  */
-export function buildReview(db, classId, extracted, { moduleCode = '' } = {}) {
+export function buildReview(db, classId, extracted, { moduleCode = '', allowNew = false } = {}) {
+  const opts = { allowNew };
   const seen = new Map();
   return extracted.map((x, index) => {
     const row = { ...x, index, moduleCode: x.moduleCode || moduleCode };
@@ -188,20 +238,23 @@ export function buildReview(db, classId, extracted, { moduleCode = '' } = {}) {
     row.match = match;
     row.matchedStudentId = match.student ? match.student.id : '';
     let status = 'ok';
-    if (match.type === 'none') { status = 'unmatched'; flags.push('Student is not on the class list.'); }
+    if (match.type === 'none' && opts.allowNew && x.studentId) { status = 'new'; row.matchedStudentId = cleanStudentId(x.studentId); flags.push('New index number: will be added to the class.'); }
+    else if (match.type === 'none') { status = 'unmatched'; flags.push('Student is not on the class list.'); }
     else if (match.type === 'name') { status = 'check'; flags.push(match.note); }
     if (x.confidence !== undefined && x.confidence < 0.6 && status === 'ok') { status = 'check'; flags.push('Low confidence extraction.'); }
     if (!row.moduleCode || !row.grade) status = status === 'unmatched' ? status : 'missing';
+    if (status === 'new' && (row.matchedStudentId === '' )) status = 'unmatched';
     const g = normalizeGrade(row.grade);
     if (row.grade && !g) { status = 'invalid'; flags.push(`"${row.grade}" is not a handbook grade.`); }
     if (g && row.marks !== '') {
       const guide = suggestGradeForMarks(row.marks);
       if (guide && guide !== g) flags.push(`Marks ${row.marks} suggest ${guide} by the examiner guideline; the grade ${g} was kept. Check if unsure.`);
     }
-    if (match.student && row.moduleCode) {
-      const key = `${studentKey(match.student.id)}|${moduleKey(row.moduleCode)}`;
+    const effStudent = match.student || (status === 'new' ? { id: row.matchedStudentId } : null);
+    if (effStudent && row.moduleCode) {
+      const key = `${studentKey(effStudent.id)}|${moduleKey(row.moduleCode)}`;
       if (seen.has(key)) { status = 'duplicate'; flags.push(`Same student and module also appear on line ${seen.get(key)}.`); } else seen.set(key, x.line ?? index + 1);
-      const errors = validateResult(db, { classId, studentId: match.student.id, moduleCode: row.moduleCode, grade: row.grade, marks: row.marks, ca: row.ca, esa: row.esa, date: row.date || '', attempt: row.attempt || 1, examType: row.examType });
+      const errors = status === 'new' ? validateResult({ ...db, students: [...db.students, { id: effStudent.id, classId, name: effStudent.id, removed: false }] }, { classId, studentId: effStudent.id, moduleCode: row.moduleCode, grade: row.grade, marks: row.marks, ca: row.ca, esa: row.esa, date: row.date || '', attempt: row.attempt || 1, examType: row.examType }) : validateResult(db, { classId, studentId: effStudent.id, moduleCode: row.moduleCode, grade: row.grade, marks: row.marks, ca: row.ca, esa: row.esa, date: row.date || '', attempt: row.attempt || 1, examType: row.examType });
       if (errors.some((e) => e.code === 'duplicate')) { status = 'duplicate'; flags.push('A result for this student and module is already saved.'); }
       else if (errors.some((e) => e.code === 'unknown-module')) { status = 'invalid'; flags.push(`Module ${row.moduleCode} is not set up for this class.`); }
     }

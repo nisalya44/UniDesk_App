@@ -103,12 +103,15 @@ export function rankSemester(students, modules, index, options = {}, policy = PO
   const full = students.map((s) => ({ student: s, calc: calculateSgpa(modules, index[s.id] || {}, options, policy) }));
   const withResults = full.filter((f) => f.calc.completedModules > 0 || f.calc.excludedModules > 0);
   const gpaModules = modules.filter((m) => m.gpa !== false && !m.exempt);
-  // A module is "common" when every student who has any result in this semester has a result (graded or N/W) for it.
+  // A module is "published" when at least `minCoverage` (default 50%) of the students who have any result in this
+  // semester have a result (graded or N/W) for it. Provisional rankings compare students on the published modules
+  // only; a student missing one of them is listed but not ranked yet.
   const covered = (f, m) => {
     const line = f.calc.lines.find((l) => moduleKey(l.code) === moduleKey(m.code));
     return !!line && (line.status === 'graded' || line.status === 'excluded');
   };
-  const common = withResults.length ? gpaModules.filter((m) => withResults.every((f) => covered(f, m))) : [];
+  const minCoverage = options.minCoverage ?? 0.5;
+  const common = withResults.length ? gpaModules.filter((m) => withResults.filter((f) => covered(f, m)).length / withResults.length >= minCoverage && withResults.some((f) => covered(f, m))) : [];
   const allComplete = full.length > 0 && full.every((f) => f.calc.status === 'final');
   const status = !withResults.length ? 'no-results' : allComplete ? 'final' : 'provisional';
 
@@ -116,13 +119,15 @@ export function rankSemester(students, modules, index, options = {}, policy = PO
     const own = f.calc;
     // Ranking GPA: own SGPA when final, otherwise the SGPA over the common modules only (fair comparison).
     const cmp = status === 'final' ? own : calculateSgpa(common, index[f.student.id] || {}, options, policy);
-    const eligible = status === 'final' ? own.status === 'final' : withResults.includes(f) && common.length > 0 && cmp.completedModules > 0;
+    const missing = common.filter((m) => !covered(f, m)).map((m) => m.code);
+    const eligible = status === 'final' ? own.status === 'final' : withResults.includes(f) && common.length > 0 && missing.length === 0 && cmp.completedModules > 0;
     return {
       id: f.student.id, name: f.student.name,
       sgpa: own.sgpa, completedModules: own.completedModules, pendingModules: own.pendingModules, credits: own.totalCredits,
       rankingGpa: eligible ? cmp.sgpa : null,
       rankingCredits: cmp.totalCredits,
       status: own.status,
+      missingModules: missing,
       value: eligible ? cmp.sgpa : null,
     };
   });
@@ -136,7 +141,7 @@ export function rankSemester(students, modules, index, options = {}, policy = PO
     total: ranked.length,
     rosterSize: students.length,
     rows,
-    basis: status === 'final' ? 'All GPA modules (every student complete).' : common.length ? `Provisional: compared on the ${common.length} module${common.length === 1 ? '' : 's'} every student with results has completed (${common.map((m) => m.code).join(', ')}).` : 'No module has results for every student yet.',
+    basis: status === 'final' ? 'All GPA modules (every student complete).' : common.length ? `Provisional: compared on the ${common.length} module${common.length === 1 ? '' : 's'} most of the class has results for (${common.map((m) => m.code).join(', ')}). Students missing one of them are not ranked yet.` : 'No module has enough results yet.',
     commonModules: common.map((m) => m.code),
   };
 }
