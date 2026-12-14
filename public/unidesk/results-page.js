@@ -20,7 +20,7 @@ import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } fr
 
 const KEY = 'unidesk.results.v1';
 const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
-const READER = '[reader v3]';
+const READER = '[reader v4]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
 const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
 let db = null;
@@ -116,7 +116,13 @@ async function ocrPdf(ctx, file, { moduleCode, selfIndex }) {
       toImage: grayToCanvas,
       onProgress: (d, t, m) => progressBox(m),
     });
-    if (ocr.cells.length) return rowsFromOcrCells(ocr.cells, { moduleCode, selfIndex });
+    if (ocr.cells.length) {
+      const res = rowsFromOcrCells(ocr.cells, { moduleCode, selfIndex });
+      // Pages with no table found (e.g. a last page with a single row) were read as text: keep those rows too.
+      const have = new Set(res.rows.map((r) => r.studentId));
+      res.rows.push(...resultsFromLinesOpen(ocr.fallbackLines, { moduleCode, selfIndex }).rows.filter((r) => !have.has(r.studentId)));
+      return res;
+    }
     return resultsFromLinesOpen(ocr.fallbackLines, { moduleCode, selfIndex });
   } finally { progressBox(''); }
 }
@@ -163,13 +169,14 @@ function viewDashboard(ctx, cls) {
 
 function viewRankings(ctx, cls) {
   const { esc } = ctx;
-  const sem = pickSemester(cls.id);
-  if (!sem) return '<div class="panel"><div class="empty-state"><p>No modules yet.</p></div></div>';
+  // Every year and semester of the degree is listed, also the ones without modules yet.
+  const sem = ui.year ? { year: ui.year, semester: ui.sem } : pickSemester(cls.id) || { year: 1, semester: 1 };
+  const semOptions = [1, 2, 3, 4].flatMap((y) => [1, 2].map((s) => `<option value="${y}-${s}" ${y === sem.year && s === sem.semester ? 'selected' : ''}>Year ${y} · Semester ${s}</option>`)).join('');
+  if (!R.classModules(load(), cls.id, sem.year, sem.semester).length) return `<div class="filter-row"><select class="select-small" data-sem>${semOptions}</select></div><div class="panel"><div class="empty-state"><p>No modules in this semester yet. Add them with their module codes, then add result sheets.</p></div></div>`;
   const d = load(), calc = R.computeSemester(d, cls.id, sem.year, sem.semester), ranking = R.rankingWithMovement(d, calc);
   const me = selfOf(cls.id);
   const mod = calc.moduleRankings.find((m) => m.module.code === ui.modCode) || calc.moduleRankings[0];
   ui.modCode = mod ? mod.module.code : null;
-  const sems = R.semestersOf(d, cls.id).map((s) => `<option value="${s.year}-${s.semester}" ${s.year === sem.year && s.semester === sem.semester ? 'selected' : ''}>Year ${s.year} · Semester ${s.semester}</option>`).join('');
   const mv = (m) => (m === null || m === undefined ? '' : m > 0 ? `<span style="color:var(--green)">▲${m}</span>` : m < 0 ? `<span style="color:var(--red)">▼${-m}</span>` : '–');
   const rowStyle = (id) => (me && id === me.id ? 'style="background:rgba(240,170,40,.18);font-weight:700"' : '');
   const youTag = (id) => (me && id === me.id ? ' <span class="tag">YOU</span>' : '');
@@ -177,7 +184,7 @@ function viewRankings(ctx, cls) {
   const modRows = mod ? mod.rows.map((r) => `<tr ${rowStyle(r.id)}><td>${r.tied ? '=' : ''}${r.rank}</td><td>${esc(r.id)}</td><td>${esc(r.name)}${youTag(r.id)}</td><td>${r.marks ?? '—'}</td><td>${r.grade}</td><td>${r.gradePoint.toFixed(1)}</td></tr>`).join('') : '';
   const myMod = mod && me ? mod.rows.find((r) => r.id === me.id) : null;
   return `
-  <div class="filter-row"><select class="select-small" data-sem>${sems}</select> ${statusPill(ranking.status)} <button class="button button-primary" data-act="pdf-sem">Export class ranking PDF</button><button class="button button-secondary" data-act="print-sem">Print</button></div>
+  <div class="filter-row"><select class="select-small" data-sem>${semOptions}</select> ${statusPill(ranking.status)} <button class="button button-primary" data-act="pdf-sem">Export class ranking PDF</button><button class="button button-secondary" data-act="print-sem">Print</button></div>
   <p class="form-help">${esc(ranking.basis)} Ranking GPA = the GPA used to order students (same as Semester GPA once everyone is complete). Ties: equal GPA = equal rank (not confirmed by the handbook, change under Rules).</p>
   <div class="table-wrap"><table class="data-table"><thead><tr><th>Rank</th><th>Student ID</th><th>Name</th><th>Semester GPA</th><th>Ranking GPA</th><th>Modules</th><th>Credits</th><th>Status</th><th>Move</th></tr></thead><tbody>${semRows || '<tr><td colspan="9">No students yet.</td></tr>'}</tbody></table></div>
   <div class="panel-head" style="margin-top:22px"><div><div class="panel-title">Module ranking</div><div class="panel-subtitle">${mod ? `Ranked by ${mod.basis === 'marks' ? 'marks' : 'grade order'} · ${mod.total} ranked · ${mod.pending} without a result${mod.note ? ' · ' + esc(mod.note) : ''}` : ''}</div></div>

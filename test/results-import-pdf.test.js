@@ -130,3 +130,9 @@ test('text measuring and truncation', () => {
   assert.ok(f.endsWith('...') && textWidth(f, 9.5) <= 80);
   assert.equal(fit('Short', 9.5, 200), 'Short');
 });
+
+test('two students on one line (side by side tables) each keep their own grade', async () => {
+  const { resultsFromLinesOpen } = await import('../public/unidesk/results-import.js');
+  const { rows } = resultsFromLinesOpen(['ICT/25/801 B ICT/25/825 A+'], { selfIndex: 'ICT/25/825' });
+  assert.deepEqual(rows.map((r) => [r.studentId, r.grade]), [['ICT/25/801', 'B'], ['ICT/25/825', 'A+']]);
+});

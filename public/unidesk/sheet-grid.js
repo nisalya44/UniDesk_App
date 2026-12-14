@@ -55,6 +55,7 @@ export function findTables(gray, w, h) {
   const dark = (x, y) => gray[y * w + x] < thr;
   const minH = Math.round(w * 0.12), minV = Math.round(h * 0.08);
   const hRuns = [], vRuns = [];
+  const maxBreak = Math.round(h * 0.006);
   // every long dark run counts (two tables can share the same rows)
   for (let y = 0; y < h; y++) {
     let x = 0;
@@ -65,7 +66,14 @@ export function findTables(gray, w, h) {
   for (let x = 0; x < w; x++) {
     let y = 0;
     while (y < h) {
-      if (dark(x, y)) { const s0 = y; while (y < h && dark(x, y)) y++; if (y - s0 >= minV) vRuns.push({ x, y0: s0, y1: y }); } else y++;
+      if (!dark(x, y)) { y++; continue; }
+      // Some sheets draw every row as its own box, so a column line is broken by small gaps: bridge those.
+      const s0 = y;
+      let end = y, inked = 0;
+      while (y < h && y - end <= maxBreak) { if (dark(x, y)) { end = y + 1; inked++; } y++; }
+      // A broken ruling line is still mostly ink; letters stacked over several rows are mostly gaps.
+      if (end - s0 >= minV && inked >= (end - s0) * 0.8) vRuns.push({ x, y0: s0, y1: end });
+      y = end;
     }
   }
   // Tables are told apart by the x-range their horizontal lines cover (two tables side by side have different ranges).

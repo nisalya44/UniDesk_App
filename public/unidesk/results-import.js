@@ -196,11 +196,20 @@ const idLike = (t) => {
  * Read result rows when NO class list exists yet. A row is a line that has an index-number-like token and a grade.
  * The student's own index (selfIndex) is always accepted. The review screen is the safety net for everything else.
  */
+/** Sheets with two tables side by side give one text line with two students: cut it before every index number. */
+function splitStudents(line) {
+  const tokens = line.split(' ');
+  const starts = tokens.map((t, i) => (idLike(t) ? i : -1)).filter((i) => i >= 0);
+  if (starts.length < 2) return [line];
+  const parts = starts.map((s, n) => tokens.slice(n ? s : 0, starts[n + 1] ?? tokens.length).join(' '));
+  // Only split when every part has its own grade (a row with a registration AND index number stays whole).
+  return parts.every((p) => [...p.matchAll(GRADE_TOKEN)].length) ? parts : [line];
+}
+
 export function resultsFromLinesOpen(lines, { moduleCode = '', selfIndex = '' } = {}) {
   const selfKey = studentKey(selfIndex);
   const out = [];
-  lines.forEach((raw, i) => {
-    const line = String(raw).replace(/\s+/g, ' ').trim();
+  lines.flatMap((raw, i) => splitStudents(String(raw).replace(/\s+/g, ' ').trim()).map((line) => [line, i])).forEach(([line, i]) => {
     if (!line) return;
     let tokens = line.split(' ');
     if (tokens.length > 2 && /^\d{1,4}[.)]?$/.test(tokens[0]) && tokens.slice(1).some(idLike)) tokens = tokens.slice(1); // serial number column
@@ -259,7 +268,9 @@ export function repairIdSequence(rows) {
 /** Review rows from the cell reader: [{ id, grade, idConf, gradeConf }] in reading order. */
 export function rowsFromOcrCells(cells, { moduleCode = '', selfIndex = '' } = {}) {
   const selfKey = studentKey(selfIndex);
-  const rows = cells.filter((c) => !(c.row === 0 && !/\d/.test(c.id || ''))).filter((c) => /\d{3}/.test(c.id || '') || normalizeGrade(c.grade)).map((c, i) => {
+  // Low-resolution scans lose a "/" or read it as I, 1 or 7: "ICTI25829" -> "ICT/25/829".
+  const fixId = (id) => String(id || '').replace(/^([A-Z]{3})[\/I17]?(2\d)[\/I17]?(\d{3})$/, '$1/$2/$3');
+  const rows = cells.map((c) => ({ ...c, id: fixId(c.id) })).filter((c) => !(/^.{0,3}$/.test(c.id || '') && !/\d\d/.test(c.id || '') && c.id)).filter((c) => /\d{3}/.test(c.id || '') || normalizeGrade(c.grade)).map((c, i) => {
     const flags = ['Read from a scanned image. Check against the original.'];
     const gradeOk = !!normalizeGrade(c.grade);
     if (!gradeOk) flags.push(`Could not read the grade ("${c.grade || ''}").`);

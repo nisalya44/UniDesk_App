@@ -100,3 +100,21 @@ test('absent (AB) grades are kept as written and treated as incomplete, never as
   assert.equal(r.totalCredits, 3);                 // the absent module adds no credits and no points
   assert.equal(r.lines[1].status, 'incomplete');
 });
+
+test('rows that are separate boxes (broken column lines) are still found as tables', () => {
+  const w = 900, h = 1200, rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  const set = (x, y) => { const p = (y * w + x) * 4; rgba[p] = rgba[p + 1] = rgba[p + 2] = 0; };
+  for (let r = 0; r < 12; r++) {
+    const top = 100 + r * 45, bottom = top + 40; // 5px gap before the next box
+    for (let x = 60; x <= 400; x++) { set(x, top); set(x, bottom); }
+    for (const x of [60, 150, 400]) for (let y = top; y <= bottom; y++) set(x, y);
+  }
+  const t = findTables(toGray(rgba, w, h), w, h);
+  assert.equal(t.length, 1);
+  assert.equal(t[0].xs.length, 3);
+});
+
+test('index numbers with a lost or misread slash are repaired, header junk is dropped', () => {
+  const { rows } = rowsFromOcrCells([{ row: 0, id: 'I0', grade: 'C' }, { row: 1, id: 'ICTI25829', grade: 'C' }, { row: 2, id: 'ICT25/830', grade: 'B-' }]);
+  assert.deepEqual(rows.map((r) => r.studentId), ['ICT/25/829', 'ICT/25/830']);
+});
