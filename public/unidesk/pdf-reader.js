@@ -176,3 +176,30 @@ export async function readPdfDocument(source, pdfjs) {
   await doc.destroy();
   return { lines, pages, pageCount, chars };
 }
+
+/**
+ * Draw PDF pages onto canvases and hand back their pixels (used for scanned result sheets that have no text).
+ * @returns {Promise<Array<{pageNo:number,width:number,height:number,rgba:Uint8ClampedArray}>>}
+ */
+export async function renderPdfPages(source, { scale = 3, pdfjs, onPage } = {}) {
+  const lib = pdfjs || (await loadPdfJs());
+  const bytes = source instanceof Uint8Array ? source.slice() : new Uint8Array(source.slice(0));
+  const doc = await lib.getDocument({ data: bytes, useSystemFonts: true, isEvalSupported: false }).promise;
+  const out = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    out.push({ pageNo: n, width: canvas.width, height: canvas.height, rgba: img.data });
+    canvas.width = canvas.height = 0;
+    page.cleanup();
+    if (onPage) onPage(n, doc.numPages);
+  }
+  await doc.destroy();
+  return out;
+}

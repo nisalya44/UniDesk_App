@@ -70,6 +70,9 @@ export const POLICY = Object.freeze({
     repeatGradeCap: { value: null, confirmed: false },
     // Which attempt counts for a repeated module when more than one grade exists.
     repeatAttemptRule: { value: 'latest', confirmed: false },
+    // Result sheets show "AB (ESA)" (absent). It is not in the handbook grade table: the handbook only says an absent
+    // student must repeat the component (rule 4). So it is kept as INCOMPLETE: no grade point, semester stays provisional.
+    absentHandling: { value: 'incomplete', confirmed: false },
     // How ties in a ranking are numbered (no official ranking policy was supplied).
     tieRule: { value: 'competition', confirmed: false }, // 1,2,2,4
     // Precision at which two GPAs count as tied.
@@ -85,7 +88,9 @@ export function normalizeGrade(raw) {
   let s = String(raw).trim().toUpperCase().replace(/\s+/g, ' ');
   if (!s) return null;
   s = s.replace(/\s*PLUS$/, '+').replace(/\s*MINUS$/, '-').replace(/\s+([+-])$/, '$1').replace(/[−–—]/g, '-');
-  const status = s.replace(/\s*\(\s*/, ' (').replace(/\s*&\s*/, ' & ');
+  const status = s.replace(/\s*\(\s*/g, ' (').replace(/\s*\)/g, ')').replace(/\s*&\s*/g, ' & ');
+  // "AB (ESA)", "E (CA) & AB (ESA)": an absence on the sheet. Kept as written, treated as incomplete.
+  if (/^(E|AB)( \((CA|ESA|CA & ESA)\))?( & (E|AB) \((CA|ESA)\))?$/.test(status) && /\bAB\b/.test(status)) return status;
   for (const st of POLICY.statusGrades) if (st.grade.toUpperCase() === status) return st.grade;
   if (GRADE_INDEX.has(s)) return s;
   if (s === 'N' || s === 'W') return s;
@@ -97,6 +102,7 @@ export function gradeInfo(grade, policy = POLICY) {
   if (!g) return null;
   const main = policy.grades.find((x) => x.grade === g);
   if (main) return { grade: g, point: main.point, counts: true, kind: g === 'E' ? 'fail' : 'grade' };
+  if (/\bAB\b/.test(g)) return { grade: g, point: null, counts: false, kind: 'incomplete' };
   const st = policy.statusGrades.find((x) => x.grade === g);
   if (st) return { grade: g, point: st.point, counts: st.counts, kind: st.grade.startsWith('E') ? 'fail' : 'excluded' };
   return null;
@@ -106,6 +112,7 @@ export function gradeInfo(grade, policy = POLICY) {
 export function gradeRank(grade) {
   const g = normalizeGrade(grade);
   if (!g) return null;
+  if (/\bAB\b/.test(g)) return null;
   if (g.startsWith('E')) return GRADE_INDEX.get('E');
   return GRADE_INDEX.has(g) ? GRADE_INDEX.get(g) : null;
 }
@@ -197,6 +204,7 @@ export function moduleGpaLine(module, result, options = {}, policy = POLICY) {
   if (!chosen) return { ...base, status: 'invalid-grade', note: 'The stored grade is not a recognised grade.' };
   const info = gradeInfo(chosen.grade, policy);
   if (!info) return { ...base, status: 'invalid-grade', note: `Unknown grade "${chosen.grade}".` };
+  if (info.kind === 'incomplete') return { ...base, grade: info.grade, status: 'incomplete', note: 'Absent: the component must be repeated. Not counted until a grade exists.' };
   if (!info.counts) return { ...base, grade: info.grade, status: 'excluded', note: info.grade === 'N' ? 'Academic concession: excluded from GPA.' : 'Withdrawn: excluded from GPA.' };
   return {
     ...base,
@@ -240,7 +248,7 @@ export function calculateSgpa(modules, results = {}, options = {}, policy = POLI
   const lines = (modules || []).map((m) => moduleGpaLine(m, results[moduleKey(m.code)], options, policy));
   const graded = lines.filter((l) => l.status === 'graded');
   const eligible = lines.filter((l) => l.gpaEligible && !['no-credits', 'exempt', 'non-gpa'].includes(l.status));
-  const pending = eligible.filter((l) => l.status === 'pending' || l.status === 'invalid-grade');
+  const pending = eligible.filter((l) => l.status === 'pending' || l.status === 'invalid-grade' || l.status === 'incomplete');
   const excluded = lines.filter((l) => l.status === 'excluded');
   const problems = lines.filter((l) => l.status === 'no-credits' || l.status === 'invalid-grade');
   const totalCredits = graded.reduce((s, l) => s + l.credits, 0);

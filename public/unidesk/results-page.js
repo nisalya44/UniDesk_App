@@ -14,11 +14,13 @@
 import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks } from './gpa-rules.js';
 import { personalPosition } from './ranking-rules.js';
 import * as R from './results-db.js';
-import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen } from './results-import.js';
+import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen, rowsFromOcrCells } from './results-import.js';
+import { ocrSheetPages, grayToCanvas } from './sheet-ocr.js';
 import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } from './ranking-pdf.js';
 
 const KEY = 'unidesk.results.v1';
 const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
+const READER = '[reader v3]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
 const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
 let db = null;
@@ -83,6 +85,42 @@ function download(name, bytes, type = 'application/pdf') {
 }
 function openBlob(bytes, type = 'application/pdf') { const url = URL.createObjectURL(new Blob([bytes], { type })); window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); }
 
+
+// ---- offline OCR (scanned result sheets). All files come from the app's own vendor folder; nothing is downloaded.
+let tesseractPromise = null;
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  tesseractPromise ||= new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = new URL('./vendor/ocr/tesseract.min.js', import.meta.url).href;
+    sc.onload = () => res(window.Tesseract); sc.onerror = () => { tesseractPromise = null; rej(new Error('the offline reader files are missing (vendor/ocr). Reinstall the update')); };
+    document.head.append(sc);
+  });
+  return tesseractPromise;
+}
+function progressBox(text) {
+  let el = document.getElementById('ocrProgress');
+  if (!text) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'ocrProgress'; el.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:9999;background:#161a2b;color:#fff;border:1px solid #6366f1;border-radius:12px;padding:14px 18px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.45)'; document.body.append(el); }
+  el.textContent = text;
+}
+async function ocrPdf(ctx, file, { moduleCode, selfIndex }) {
+  const Tesseract = await loadTesseract();
+  progressBox('Preparing pages for the offline reader…');
+  try {
+    const pages = await ctx.renderPdfPages(file);
+    const base = new URL('./vendor/ocr/', import.meta.url).href;
+    const ocr = await ocrSheetPages(pages, {
+      createWorker: Tesseract.createWorker,
+      workerOptions: { workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base, gzip: true, cacheMethod: 'none', workerBlobURL: false },
+      toImage: grayToCanvas,
+      onProgress: (d, t, m) => progressBox(m),
+    });
+    if (ocr.cells.length) return rowsFromOcrCells(ocr.cells, { moduleCode, selfIndex });
+    return resultsFromLinesOpen(ocr.fallbackLines, { moduleCode, selfIndex });
+  } finally { progressBox(''); }
+}
+
 // ------------------------------------------------------------ tabs
 
 function viewDashboard(ctx, cls) {
@@ -100,7 +138,7 @@ function viewDashboard(ctx, cls) {
   const myRankText = pos && pos.ranked ? `${ordinal(pos.rank)} of ${pos.total}` : 'Pending';
   const hist = R.myHistory(d, cls.id, sem.year, sem.semester);
   const modRank = (code) => { const mr = calc.moduleRankings.find((m) => m.module.code === code); const row = mr && mr.rows.find((r) => r.id === me.id); return row ? `${ordinal(row.rank)} of ${mr.total}${mr.status === 'provisional' ? '*' : ''}` : '—'; };
-  const lines = sg.lines.map((l) => `<tr><td>${esc(l.code)}</td><td>${esc(l.name)}</td><td>${l.credits ?? '—'}</td><td><b>${l.grade || '—'}</b></td><td>${l.gradePoint === null ? '—' : l.gradePoint.toFixed(1)}</td><td>${l.weightedPoints === null ? '—' : l.weightedPoints.toFixed(1)}</td><td>${l.gpaEligible ? 'Yes' : 'No'}</td><td>${({ graded: pill('Counted', 'green'), pending: pill('Pending', 'orange'), excluded: pill('Excluded', 'gray'), 'non-gpa': pill('Non-GPA', 'gray'), exempt: pill('Exempt', 'gray'), 'no-credits': pill('Credits missing', 'red'), 'invalid-grade': pill('Invalid grade', 'red') })[l.status]}</td><td>${modRank(l.code)}</td></tr>`).join('');
+  const lines = sg.lines.map((l) => `<tr><td>${esc(l.code)}</td><td>${esc(l.name)}</td><td>${l.credits ?? '—'}</td><td><b>${l.grade || '—'}</b></td><td>${l.gradePoint === null ? '—' : l.gradePoint.toFixed(1)}</td><td>${l.weightedPoints === null ? '—' : l.weightedPoints.toFixed(1)}</td><td>${l.gpaEligible ? 'Yes' : 'No'}</td><td>${({ graded: pill('Counted', 'green'), pending: pill('Pending', 'orange'), incomplete: pill('Absent / repeat', 'orange'), excluded: pill('Excluded', 'gray'), 'non-gpa': pill('Non-GPA', 'gray'), exempt: pill('Exempt', 'gray'), 'no-credits': pill('Credits missing', 'red'), 'invalid-grade': pill('Invalid grade', 'red') })[l.status]}</td><td>${modRank(l.code)}</td></tr>`).join('');
   const neighbours = pos && pos.ranked ? `<div class="stack-list">${[...pos.above.map((r) => ['above', r]), ['me', pos.row], ...pos.below.map((r) => ['below', r])].map(([k, r]) => `<div class="list-row" style="${k === 'me' ? 'background:rgba(240,170,40,.16);border-radius:8px;padding:8px' : ''}"><div class="list-main"><strong>${r.rank}${r.tied ? ' (tied)' : ''} · ${esc(r.name)} ${k === 'me' ? '<span class="tag">YOU</span>' : ''}</strong><small>${esc(r.id)}</small></div><div class="list-trailing">${formatGpa(r.rankingGpa)}</div></div>`).join('')}</div><p class="form-help">${pos.gapToNext !== null ? `${formatGpa(pos.gapToNext)} GPA behind the next position.` : 'You are at the top of the table.'}${pos.leadOverNext !== null ? ` ${formatGpa(pos.leadOverNext)} ahead of the next student below.` : ''}</p>` : '<div class="empty-state"><p>Your position appears once you have a result.</p></div>';
   const moveNote = pos && pos.row && pos.row.movement ? `${pos.row.movement > 0 ? '▲ up' : '▼ down'} ${Math.abs(pos.row.movement)} since the previous update` : 'No earlier update to compare with';
   return `
@@ -231,6 +269,7 @@ function reviewPanel(ctx, cls) {
     <div class="filter-row" style="margin:0"><button class="button button-secondary" data-act="open-original">Open original</button><button class="button button-primary" data-act="import-save">Save ticked rows</button><button class="button button-quiet" data-act="import-cancel">Discard</button></div></div>
     <div class="form-grid"><div class="form-field"><label>Module code for this sheet</label><input id="rvCode" value="${esc(rv.moduleCode)}" placeholder="e.g. IIC 1082"><span class="form-help">${esc(rv.codeNote || '')}</span></div></div>
     ${rv.warn ? `<p style="color:var(--red)"><b>⚠ ${esc(rv.warn)}</b></p>` : ''}
+    ${(rv.notes || []).map((n) => `<p class="form-help">ℹ ${esc(n)}</p>`).join('')}
     <p class="form-help">Index numbers not seen before are added to the class automatically. Fix anything wrong in the boxes; each row is re-checked when you leave a box. Nothing is saved until you press "Save ticked rows".</p>
     <div class="table-wrap" style="max-height:420px"><table class="data-table"><thead><tr><th></th><th>Status</th><th>Index number</th><th>Grade</th><th>Marks</th><th>Conf.</th><th>Original text / notes</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
@@ -379,23 +418,34 @@ function bind(root, ctx) {
     if (!m) return toast('Module not found.', 'error');
     const exam = R.examsFor(d, cid(), m.year, m.semester).find((e) => e.name === examName) || R.examsFor(d, cid(), m.year, m.semester)[0];
     const ext = file.name.toLowerCase().split('.').pop();
-    if (file.type.startsWith('image/')) return toast('Images need OCR, which is not part of this version. Please use the PDF, CSV or Excel result sheet, or enter the results by hand.', 'error');
+    if (file.type.startsWith('image/')) return toast('Photos are not supported yet. Please use the PDF (scanned PDFs are read offline), CSV or Excel result sheet.', 'error');
     try {
       let lines = [], res;
       const detected0 = detectModuleCode(file.name, []);
       if (ext === 'pdf') lines = await ctx.readPdfLines(file);
       const det = detectModuleCode(file.name, lines);
       const code = m.code || det.code;
-      if (ext === 'pdf') res = resultsFromLinesOpen(lines, { moduleCode: code, selfIndex: d.selfIndex });
+      let scanned = false;
+      if (ext === 'pdf') {
+        res = resultsFromLinesOpen(lines, { moduleCode: code, selfIndex: d.selfIndex });
+        if (!res.rows.length) { // pictures of tables: read them with the offline OCR
+          toast('This PDF holds pictures of tables, not text. Reading it with the offline reader (about 20 seconds)…');
+          res = await ocrPdf(ctx, file, { moduleCode: code, selfIndex: d.selfIndex }); scanned = true;
+        }
+      }
       else if (ext === 'xlsx') res = resultsFromTable(readXlsx(new Uint8Array(await file.arrayBuffer()), ctx.zip), { moduleCode: code });
       else res = resultsFromTable(parseCsv(await file.text()), { moduleCode: code });
-      if (!res.rows.length) return toast(res.problems[0] || 'No results found in this file.', 'error');
-      const rv = { moduleId: m.id, moduleName: m.name, moduleCode: code, examName: exam.name, attempt: exam.attempt || 1, file, fileName: file.name, extracted: res.rows, rows: [], picked: new Set(), warn: '', codeNote: m.code ? 'Taken from the module.' : det.code ? `Detected from the ${det.fromName ? 'file name' : 'sheet'}. Change it if wrong.` : 'No code found in the file or its name. Type it here.' };
+      if (!res.rows.length) return toast(`${scanned ? 'The offline reader ran, but found no Index / Grade table in this PDF.' : (res.problems[0] || 'No results found in this file.')} ${READER}`, 'error');
+      const notes = [];
+      if (scanned) notes.push(`Read from a scanned image: ${res.rows.length} rows. Check each flagged row against the original.`);
+      if (res.repaired && res.repaired.length) notes.push(`${res.repaired.length} index number(s) were repaired from the numbering sequence: ${res.repaired.map((r) => `${r.from || '?'} → ${r.to}`).join(', ')}.`);
+      if (res.gaps && res.gaps.length) notes.push(`Index numbers that may be missing from the sheet: ${res.gaps.join(', ')}.`);
+      const rv = { moduleId: m.id, moduleName: m.name, moduleCode: code, examName: exam.name, attempt: exam.attempt || 1, file, fileName: file.name, extracted: res.rows, rows: [], picked: new Set(), notes, warn: '', codeNote: m.code ? 'Taken from the module.' : det.code ? `Detected from the ${det.fromName ? 'file name' : 'sheet'}. Change it if wrong.` : 'No code found in the file or its name. Type it here.' };
       if (m.code && det.code && R.studentKey(det.code) !== R.studentKey(m.code)) rv.warn = `This sheet looks like ${det.code} but the module is ${m.code}. Check you chose the right module.`;
       if (det.conflict) rv.warn = `The file name says ${det.fromName} but the sheet says ${det.fromText}. Check the module code.`;
       void detected0;
       rebuild(rv); ui.review = rv; ui.tab = ui.tab === 'class' ? 'exams' : ui.tab; reload();
-    } catch (err) { console.warn(err); toast('Could not read this file. A scanned PDF has no text to read (needs OCR).', 'error'); }
+    } catch (err) { console.warn(err); toast(`Could not read this file: ${err && err.message ? err.message : err}. ${READER}`, 'error'); }
   }
 
   async function startRoster(file) {

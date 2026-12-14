@@ -177,7 +177,7 @@ export function resultsFromLines(lines, roster, ctx = {}) {
 
 /** Module code from the file name ("IIC1082 Computer Organization.pdf") or from the text of the sheet. File name first, then the first lines. */
 export function detectModuleCode(fileName, lines = []) {
-  const find = (text) => { for (const m of String(text).matchAll(MODULE_CODE)) { const c = parseModuleCode(m[0]); if (c) return c.code; } return ''; };
+  const find = (text) => { for (const m of String(text).matchAll(/\b([A-Za-z]{3})[\s-]?(\d{4})\b/g)) { const c = parseModuleCode(m[1] + m[2]); if (c) return c.code; } return ''; };
   const fromText = find(lines.slice(0, 40).join(' \n '));
   const fromName = find(String(fileName || '').replace(/[_.-]/g, ' '));
   return { fromName, fromText, code: fromName || fromText, conflict: !!(fromName && fromText && moduleKey(fromName) !== moduleKey(fromText)) };
@@ -220,6 +220,54 @@ export function resultsFromLinesOpen(lines, { moduleCode = '', selfIndex = '' } 
     out.push({ line: i + 1, sourceText: line, studentId: cleanStudentId(idTok), studentName: name.length > 3 ? name : '', moduleCode, grade, marks, ca: '', esa: '', confidence: 0.85 - 0.15 * flags.length, flags, isSelf: !!selfKey && studentKey(idTok) === selfKey });
   });
   return { rows: out, problems: out.length ? [] : ['No lines with an index number and a grade were found. If this is a scanned image it has no text to read.'] };
+}
+
+// ---------------------------------------------------------------- scanned sheets (OCR output)
+
+const parseId = (id) => { const m = /^([A-Z]{2,5})\/(\d{2})\/(\d{1,5})$/.exec(String(id || '').trim().toUpperCase()); return m ? { prefix: m[1], year: m[2], num: Number(m[3]), width: m[3].length } : null; };
+const digitsDiffer = (a, b) => { const x = String(a), y = String(b); if (x.length !== y.length) return 99; let d = 0; for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) d++; return d; };
+
+/**
+ * OCR sometimes misreads one digit of an index number ("ICT/25/953" read as "ICT/25/983"). Index numbers on a sheet
+ * run in order, so when both neighbours are valid and differ by exactly 2, the number between them is certain and an
+ * unreadable or one-digit-off value is replaced. Every repair is flagged for the review screen. Gaps that cannot be
+ * explained are reported, never filled with invented rows.
+ */
+export function repairIdSequence(rows) {
+  const out = rows.map((r) => ({ ...r, flags: [...(r.flags || [])] }));
+  const repaired = [];
+  for (let i = 0; i < out.length; i++) {
+    const prev = i > 0 ? parseId(out[i - 1].studentId) : null, next = i + 1 < out.length ? parseId(out[i + 1].studentId) : null, cur = parseId(out[i].studentId);
+    if (!prev || !next || prev.prefix !== next.prefix || prev.year !== next.year || next.num - prev.num !== 2) continue;
+    const expect = `${prev.prefix}/${prev.year}/${String(prev.num + 1).padStart(prev.width, '0')}`;
+    if (out[i].studentId === expect) continue;
+    const close = !cur || (cur.prefix === prev.prefix && cur.year === prev.year && digitsDiffer(cur.num, prev.num + 1) <= 1);
+    if (!close) continue;
+    out[i].flags.push(`Index number repaired from its neighbours (scan read "${out[i].studentId || '?'}").`);
+    out[i].confidence = Math.min(out[i].confidence ?? 1, 0.6);
+    repaired.push({ from: out[i].studentId, to: expect });
+    out[i].studentId = expect;
+  }
+  const gaps = [];
+  for (let i = 0; i + 1 < out.length; i++) {
+    const a = parseId(out[i].studentId), b = parseId(out[i + 1].studentId);
+    if (a && b && a.prefix === b.prefix && a.year === b.year && b.num - a.num > 1 && b.num - a.num < 20) gaps.push(`${a.prefix}/${a.year}/${String(a.num + 1).padStart(a.width, '0')}${b.num - a.num > 2 ? '–' + String(b.num - 1).padStart(a.width, '0') : ''}`);
+  }
+  return { rows: out, repaired, gaps };
+}
+
+/** Review rows from the cell reader: [{ id, grade, idConf, gradeConf }] in reading order. */
+export function rowsFromOcrCells(cells, { moduleCode = '', selfIndex = '' } = {}) {
+  const selfKey = studentKey(selfIndex);
+  const rows = cells.filter((c) => !(c.row === 0 && !/\d/.test(c.id || ''))).filter((c) => /\d{3}/.test(c.id || '') || normalizeGrade(c.grade)).map((c, i) => {
+    const flags = ['Read from a scanned image. Check against the original.'];
+    const gradeOk = !!normalizeGrade(c.grade);
+    if (!gradeOk) flags.push(`Could not read the grade ("${c.grade || ''}").`);
+    return { line: i + 1, sourceText: `${c.id || '?'}  ${c.grade || '?'}`, studentId: cleanStudentId(c.id), studentName: '', moduleCode, grade: gradeOk ? normalizeGrade(c.grade) : '', marks: '', ca: '', esa: '', confidence: Math.max(0.3, Math.min(0.9, (Math.min(c.idConf ?? 80, c.gradeConf ?? 80)) / 100)), flags };
+  });
+  const rep = repairIdSequence(rows);
+  rep.rows.forEach((r) => { r.isSelf = !!selfKey && studentKey(r.studentId) === selfKey; if (!parseId(r.studentId) && r.studentId) r.flags.push('Index number does not look like ICT/25/123. Check it.'); });
+  return { rows: rep.rows, problems: rep.rows.length ? [] : ['No rows could be read from the image.'], repaired: rep.repaired, gaps: rep.gaps };
 }
 
 // ---------------------------------------------------------------- review screen model
