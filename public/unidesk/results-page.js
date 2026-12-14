@@ -14,15 +14,16 @@
 import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks, calculationSheet } from './gpa-rules.js';
 import { personalPosition, explainRank } from './ranking-rules.js';
 import * as R from './results-db.js';
+import * as DC from './data-check.js';
 import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen, rowsFromOcrCells } from './results-import.js';
 import { ocrSheetPages, grayToCanvas } from './sheet-ocr.js';
 import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } from './ranking-pdf.js';
 
 const KEY = 'unidesk.results.v1';
-const TABS = [['dashboard', 'Dashboard'], ['calc', 'GPA calculation'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
+const TABS = [['dashboard', 'Dashboard'], ['calc', 'GPA calculation'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['check', 'Data check'], ['rules', 'Rules & backup']];
 const READER = '[reader v5]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
-const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null, calcStudent: null };
+const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null, calcStudent: null, checkStudent: null, checkPattern: { prefix: '', min: '', max: '' }, checkTicked: new Set(), checkOnlyBad: false };
 let db = null;
 
 // ------------------------------------------------------------ storage (own key, own IndexedDB for original documents)
@@ -409,6 +410,79 @@ function viewClass(ctx, cls) {
     <div class="table-wrap" style="margin-top:12px;max-height:420px"><table class="data-table"><thead><tr><th>Index number</th><th>Name</th><th>CGPA now</th><th>Class now</th><th></th></tr></thead><tbody>${stuRows || '<tr><td colspan="5">No students yet. Add a result sheet in the Exams tab.</td></tr>'}</tbody></table></div></section>`;
 }
 
+// ------------------------------------------------------------ data check: wrong IDs and messed-up marks
+
+const SEVERITY_TONE = { error: 'red', warn: 'orange', info: 'gray' };
+const CONFIDENCE = { high: ['Sure', 'green'], medium: ['Likely', 'orange'], low: ['Unsure', 'gray'] };
+
+function viewCheck(ctx, cls) {
+  const { esc } = ctx;
+  const d = load(), ov = ui.checkPattern;
+  const hasOv = !!(ov.prefix.trim() || ov.min.trim() || ov.max.trim());
+  const ids = DC.analyzeIds(d, cls.id, hasOv ? ov : null);
+  const problemMap = DC.analyzeResults(d, cls.id);
+  const sum = DC.summarizeResults(problemMap);
+  const students = [...R.classStudents(d, cls.id)].sort((a, b) => a.id.localeCompare(b.id));
+  const pat = ids.pattern;
+  const spans = pat ? pat.ranges.map(([a, b]) => `${String(a).padStart(pat.digits, '0')}–${String(b).padStart(pat.digits, '0')}`).join(', ') : '';
+  ui.checkTicked = new Set([...ui.checkTicked].filter((k) => ids.issues.some((i) => i.key === k)));
+  const tickedIssues = ids.issues.filter((i) => ui.checkTicked.has(i.key));
+  const suggestable = ids.issues.filter((i) => i.suggestion);
+
+  const patternPanel = `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">Batch pattern</div><div class="panel-subtitle">${pat ? `<b>${esc(pat.example)}</b> · numbers ${spans} · ${pat.fitting} of ${pat.total} IDs fit ${pat.overridden ? '(your pattern)' : '(detected from your class list)'}` : 'Add a few students first, then the pattern is detected here.'}</div></div></div>
+    <div class="filter-row"><input class="filter-input" id="ckPrefix" style="min-width:150px" placeholder="${pat ? esc(pat.prefix) : 'Prefix, e.g. ICT/25/'}" value="${esc(ov.prefix)}"><input class="filter-input" id="ckMin" style="min-width:90px;width:100px" placeholder="from" value="${esc(ov.min)}"><input class="filter-input" id="ckMax" style="min-width:90px;width:100px" placeholder="to" value="${esc(ov.max)}"><button class="button button-secondary" data-act="ck-pattern">Use this pattern</button>${hasOv ? '<button class="button button-quiet" data-act="ck-auto">Auto-detect again</button>' : ''}</div>
+    <p class="form-help">Wrong detection? Type the real prefix and the first and last index number of your batch. Leave a box empty to keep what was detected.</p></section>`;
+
+  const idRows = ids.issues.map((i) => {
+    const sg = i.suggestion, conf = sg ? CONFIDENCE[sg.confidence] : null;
+    const pick = i.candidates.length ? `<select class="select-small" data-ck-pick style="min-width:230px">${i.candidates.map((c) => `<option value="${esc(c.id)}">${esc(c.id)} · ${c.taken ? 'merge into ' + (c.takenName ? esc(c.takenName) : 'existing student') : 'free'} · ${esc(c.why)}</option>`).join('')}</select>` : '<span class="form-help">No automatic suggestion</span>';
+    return `<tr data-ck-row="${esc(i.key)}" data-sid="${esc(i.studentId)}"><td><input type="checkbox" data-ck-tick="${esc(i.key)}" ${ui.checkTicked.has(i.key) ? 'checked' : ''}></td>
+      <td><b>${esc(i.studentId)}</b></td><td>${esc(i.name && i.name !== i.studentId ? i.name : '—')}</td><td>${i.results}</td>
+      <td>${pill(i.kind === 'format' ? 'Wrong format' : 'Out of range', SEVERITY_TONE[i.severity])} <span class="form-help">${esc(i.message)}</span></td>
+      <td>${conf ? pill(conf[0], conf[1]) : ''} ${pick}<br><input class="filter-input" data-ck-custom style="min-width:150px;margin-top:4px" placeholder="or type the right ID"></td>
+      <td class="row-actions"><button class="button button-primary" data-act="ck-fix" title="Rename, or merge if that ID already exists">Fix</button><button data-act="ck-dismiss" title="This ID is correct, stop flagging it">✓</button><button data-act="ck-del" title="Remove this student (results are kept, hidden)">🗑</button></td></tr>`;
+  }).join('');
+
+  const idPanel = `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">Student IDs that do not fit · ${ids.issues.length}</div><div class="panel-subtitle">${ids.issues.length ? 'A fix renames the student and keeps all their results. If the corrected ID already exists, the two are merged.' : pat ? 'Every index number fits the batch pattern 🎉' : ''}${ids.dismissed ? ` ${ids.dismissed} marked as fine. <button class="text-link" data-act="ck-restore">Show them again</button>` : ''}</div></div></div>
+    ${ids.issues.length ? `<div class="filter-row"><button class="button button-secondary" data-act="ck-tick-all">${tickedIssues.length === suggestable.length && suggestable.length ? 'Untick all' : `Tick all with a suggestion (${suggestable.length})`}</button><button class="button button-primary" data-act="ck-apply-ticked" ${tickedIssues.length ? '' : 'disabled'}>Apply fix to ticked (${tickedIssues.length})</button><button class="button button-danger" data-act="ck-del-ticked" ${tickedIssues.length ? '' : 'disabled'}>Delete ticked (${tickedIssues.length})</button></div>
+    <div class="table-wrap" style="margin-top:10px;max-height:520px"><table class="data-table"><thead><tr><th></th><th>Index number</th><th>Name</th><th>Results</th><th>What is wrong</th><th>Correct ID</th><th></th></tr></thead><tbody>${idRows}</tbody></table></div>` : ''}</section>`;
+
+  // ---- one student's marks
+  const shown = ui.checkOnlyBad ? students.filter((x) => (problemMap.get(R.studentKey(x.id)) || []).some((p) => p.severity !== 'info')) : students;
+  const firstBad = students.find((x) => (problemMap.get(R.studentKey(x.id)) || []).some((p) => p.severity !== 'info'));
+  const cur = students.find((x) => ui.checkStudent && R.studentKey(x.id) === R.studentKey(ui.checkStudent)) || firstBad || students[0] || null;
+  const mark = (x) => { const n = (problemMap.get(R.studentKey(x.id)) || []).filter((p) => p.severity !== 'info').length; return n ? `⚠ ${n} · ` : ''; };
+  const list = shown.some((x) => cur && x.id === cur.id) || !cur ? shown : [cur, ...shown];
+  const picker = `<div class="filter-row"><label class="form-help" for="ckStudent"><b>Student</b></label><select class="select-small" id="ckStudent" data-ck-student style="min-width:300px;max-width:100%">${list.map((x) => `<option value="${esc(x.id)}" ${cur && x.id === cur.id ? 'selected' : ''}>${mark(x)}${esc(x.id)}${x.name && x.name !== x.id ? ' · ' + esc(x.name) : ''}</option>`).join('')}</select><label class="form-help"><input type="checkbox" data-ck-onlybad ${ui.checkOnlyBad ? 'checked' : ''}> only students with problems</label></div>`;
+  let sheetHtml = '<div class="empty-state"><p>No students yet.</p></div>';
+  if (cur) {
+    const sheet = DC.studentSheet(d, cls.id, cur.id, problemMap);
+    const num = (v) => (v === null || v === undefined ? '' : v);
+    const issueTags = (list2) => list2.map((x) => `<div>${pill(x.kind === 'missing' ? 'Missing?' : x.kind === 'marks-grade' ? 'Marks vs grade' : 'Wrong', SEVERITY_TONE[x.severity])} <span class="form-help">${esc(x.message)}</span></div>`).join('');
+    const rows = sheet.rows.map(({ module: m, results, missing }) => {
+      const head = `<td><b>${esc(m.code)}</b><br><span class="form-help">${esc(m.name)} · Y${m.year} S${m.semester}</span></td>`;
+      const resRows = results.map(({ result: r, problems }) => `<tr data-ck-result="${esc(r.id)}" ${problems.some((x) => x.severity !== 'info') ? 'style="background:rgba(230,90,70,.10)"' : ''}>${head}<td><span class="form-help">${esc(r.examType)}${r.attempt > 1 ? ' · attempt ' + r.attempt : ''}</span></td>
+        <td><select class="select-small" data-e="grade">${gradeOptions(r.grade)}</select></td>
+        <td><input class="filter-input" style="min-width:64px;width:70px" data-e="marks" value="${num(r.marks)}"></td><td><input class="filter-input" style="min-width:64px;width:70px" data-e="ca" value="${num(r.ca)}"></td><td><input class="filter-input" style="min-width:64px;width:70px" data-e="esa" value="${num(r.esa)}"></td>
+        <td>${issueTags(problems) || '<span class="form-help">looks fine</span>'}${r.history.length ? `<div class="form-help">edited ${r.history.length}×</div>` : ''}</td>
+        <td class="row-actions"><input class="filter-input" style="min-width:110px" data-e="reason" placeholder="Reason (optional)"><button class="button button-primary" data-act="ck-save-result" data-id="${esc(r.id)}">Save</button><button data-act="ck-del-result" data-id="${esc(r.id)}" title="Delete (kept in audit log)">🗑</button></td></tr>`).join('');
+      if (resRows) return resRows;
+      return `<tr data-ck-missing="${esc(m.code)}" ${missing ? 'style="background:rgba(240,170,40,.10)"' : ''}>${head}<td><span class="form-help">no result</span></td>
+        <td><select class="select-small" data-e="grade">${gradeOptions('')}</select></td>
+        <td><input class="filter-input" style="min-width:64px;width:70px" data-e="marks"></td><td><input class="filter-input" style="min-width:64px;width:70px" data-e="ca"></td><td><input class="filter-input" style="min-width:64px;width:70px" data-e="esa"></td>
+        <td>${missing ? issueTags([missing]) : '<span class="form-help">—</span>'}</td>
+        <td class="row-actions"><button class="button button-secondary" data-act="ck-add-result" data-code="${esc(m.code)}">Add result</button></td></tr>`;
+    }).join('');
+    const probs = sheet.problems.filter((x) => x.severity !== 'info').length, hints = sheet.problems.length - probs;
+    sheetHtml = `<p class="form-help">${esc(cur.id)}${cur.name && cur.name !== cur.id ? ' · ' + esc(cur.name) : ''} · ${probs ? `<b>${probs} problem${probs === 1 ? '' : 's'}</b>` : 'no problems found'}${hints ? ` · ${hints} possible missing result${hints === 1 ? '' : 's'}` : ''}. Grades are always the university's awarded grade; marks only help you spot slips.</p>
+      <div class="table-wrap" style="max-height:560px"><table class="data-table"><thead><tr><th>Module</th><th>Exam</th><th>Grade</th><th>Marks</th><th>CA</th><th>ESA</th><th>Check</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="8">No modules yet.</td></tr>'}</tbody></table></div>`;
+  }
+  const badList = students.filter((x) => (problemMap.get(R.studentKey(x.id)) || []).some((p) => p.severity !== 'info'));
+  const badChips = badList.length ? `<div class="filter-row" style="flex-wrap:wrap">${badList.slice(0, 40).map((x) => `<button class="button ${cur && x.id === cur.id ? 'button-primary' : 'button-quiet'}" data-act="ck-open" data-id="${esc(x.id)}">${esc(x.id)} · ${(problemMap.get(R.studentKey(x.id)) || []).filter((p) => p.severity !== 'info').length}</button>`).join('')}${badList.length > 40 ? `<span class="form-help">+${badList.length - 40} more, use the list</span>` : ''}</div>` : '';
+  const marksPanel = `<section class="panel"><div class="panel-head"><div><div class="panel-title">Check and correct one student's results</div><div class="panel-subtitle">${sum.students ? `${sum.students} student${sum.students === 1 ? '' : 's'} with messed-up results (red rows)` : 'No wrong grades or marks found'}${sum.hintsOnly ? ` · ${sum.hintsOnly} with possible missing results` : ''}</div></div></div>${badChips}${picker}${sheetHtml}</section>`;
+  return `<p class="form-help">Finds index numbers that do not fit the batch (a scanned 835 read as 635), and results that look wrong. Nothing changes until you press Fix, Apply or Save, and every change is saved in the audit log.</p>${patternPanel}${idPanel}${marksPanel}`;
+}
+
 function viewHistory(ctx, cls) {
   const { esc } = ctx;
   const sem = pickSemester(cls.id);
@@ -463,7 +537,7 @@ export function renderResultsPage(ctx) {
   load(); prepare(ctx);
   const cls = clsOf(), d = load();
   if (ui.tab === 'add' || ui.tab === 'import') ui.tab = 'exams';
-  const view = { dashboard: viewDashboard, calc: viewCalc, rankings: viewRankings, exams: viewExams, class: viewClass, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab];
+  const view = { dashboard: viewDashboard, calc: viewCalc, rankings: viewRankings, exams: viewExams, class: viewClass, check: viewCheck, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab];
   const clear = CLEAR[ui.tab] ? `<div class="filter-row" style="margin-top:18px"><button class="button button-danger" data-act="clear-tab" data-name="${ui.tab}">${CLEAR[ui.tab][0]}</button></div>` : '';
   const tabs = `<div class="tabs">${TABS.map(([k, l]) => `<button class="tab-btn ${ui.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   return `${ctx.renderHeading('ACADEMICS', 'Results &amp; Rankings', 'Official GPA, module ranks and your class position, recalculated automatically.', '')}${selfBar(ctx, d)}${tabs}<div id="resultsBody">${view(ctx, cls)}${clear}</div>`;
@@ -479,6 +553,15 @@ function bind(root, ctx) {
   const now = () => new Date().toISOString();
   const cid = () => load().activeClassId;
   const appMod = (id) => ctx.modules().find((m) => m.id === id);
+
+  /** Keep the tick buttons in step with the ticked rows WITHOUT redrawing, so chosen suggestions and typed IDs are not lost. */
+  function syncTicks() {
+    const n = ui.checkTicked.size, rows = [...root.querySelectorAll('[data-ck-row]')], sg = rows.filter((tr) => tr.querySelector('[data-ck-pick]'));
+    const a = $('[data-act="ck-apply-ticked"]'), x = $('[data-act="ck-del-ticked"]'), all = $('[data-act="ck-tick-all"]');
+    if (a) { a.textContent = `Apply fix to ticked (${n})`; a.disabled = !n; }
+    if (x) { x.textContent = `Delete ticked (${n})`; x.disabled = !n; }
+    if (all) all.textContent = sg.length && sg.every((tr) => ui.checkTicked.has(tr.dataset.ckRow)) ? 'Untick all' : `Tick all with a suggestion (${sg.length})`;
+  }
 
   /** The database as the review screen should see it: with this sheet's module present, even before anything is saved. */
   function dbForReview(rv) {
@@ -546,6 +629,9 @@ function bind(root, ctx) {
   root.onchange = async (e) => {
     const t = e.target, d = load();
     if (t.matches('[data-calc-student]')) { ui.calcStudent = t.value; return reload(); }
+    if (t.matches('[data-ck-student]')) { ui.checkStudent = t.value; return reload(); }
+    if (t.matches('[data-ck-onlybad]')) { ui.checkOnlyBad = t.checked; return reload(); }
+    if (t.matches('[data-ck-tick]')) { if (t.checked) ui.checkTicked.add(t.dataset.ckTick); else ui.checkTicked.delete(t.dataset.ckTick); syncTicks(); return undefined; }
     if (t.matches('[data-sem]')) { const [y, s] = t.value.split('-').map(Number); ui.year = y; ui.sem = s; ui.modCode = null; ui.problems = null; return reload(); }
     if (t.matches('[data-mod]')) { ui.modCode = t.value; ui.editId = null; ui.problems = null; return reload(); }
     if (t.matches('[data-set]')) { const key = t.dataset.set; db = { ...d, settings: { ...d.settings, [key]: t.value || null } }; return commit(ctx, db, 'Setting changed: ' + key, cid()); }
@@ -583,6 +669,78 @@ function bind(root, ctx) {
     if (!b) return undefined;
     const act = b.dataset.act, d = load(), cls = clsOf();
     const sem = cls ? pickSemester(cls.id) : null;
+
+    // ---- data check
+    if (act === 'ck-pattern') { ui.checkPattern = { prefix: val('#ckPrefix'), min: val('#ckMin'), max: val('#ckMax') }; ui.checkTicked.clear(); return reload(); }
+    if (act === 'ck-auto') { ui.checkPattern = { prefix: '', min: '', max: '' }; ui.checkTicked.clear(); return reload(); }
+    if (act === 'ck-restore') return commit(ctx, R.setDismissed(d, null, now()).db, '', null);
+    if (act === 'ck-tick-all') {
+      const sg = [...root.querySelectorAll('[data-ck-row]')].filter((tr) => tr.querySelector('[data-ck-pick]')), all = sg.length && sg.every((tr) => ui.checkTicked.has(tr.dataset.ckRow));
+      sg.forEach((tr) => { const box = tr.querySelector('[data-ck-tick]'); if (all) { ui.checkTicked.delete(tr.dataset.ckRow); box.checked = false; } else { ui.checkTicked.add(tr.dataset.ckRow); box.checked = true; } });
+      return syncTicks();
+    }
+    if (act === 'ck-open') { ui.checkStudent = b.dataset.id; return reload(); }
+    if (act === 'ck-apply-ticked' || act === 'ck-del-ticked' || act === 'ck-fix' || act === 'ck-dismiss' || act === 'ck-del') {
+      const ov = ui.checkPattern, hasOv = !!(ov.prefix.trim() || ov.min.trim() || ov.max.trim());
+      const found = DC.analyzeIds(d, cls.id, hasOv ? ov : null).issues;
+      const chosen = (tr) => { const custom = tr.querySelector('[data-ck-custom]'), pickEl = tr.querySelector('[data-ck-pick]'); return (custom && custom.value.trim()) || (pickEl ? pickEl.value : ''); };
+      if (act === 'ck-apply-ticked') {
+        const fixes = [...root.querySelectorAll('[data-ck-row]')].filter((tr) => ui.checkTicked.has(tr.dataset.ckRow)).map((tr) => ({ from: tr.dataset.sid, to: chosen(tr) })).filter((f) => f.to);
+        if (!fixes.length) return toast('Tick rows that have a suggestion or type the correct ID first.', 'error');
+        if (!window.confirm(`Apply ${fixes.length} correction${fixes.length === 1 ? '' : 's'}?\n\n${fixes.slice(0, 12).map((f) => `${f.from}  →  ${f.to}`).join('\n')}${fixes.length > 12 ? '\n…' : ''}\n\nIf a corrected ID already exists, the two students are merged. Everything is kept in the audit log.`)) return undefined;
+        const r = R.applyIdFixes(d, cls.id, fixes, now());
+        ui.checkTicked.clear();
+        const merged = r.applied.filter((x) => x.action === 'merge').length;
+        toast(`${r.applied.length} fixed${merged ? ` (${merged} merged)` : ''}${r.failed.length ? `, ${r.failed.length} could not be applied: ${r.failed[0].error}` : ''}`, r.failed.length ? 'error' : undefined);
+        return commit(ctx, r.db, `Data check: ${r.applied.length} student ID${r.applied.length === 1 ? '' : 's'} corrected`, cls.id);
+      }
+      if (act === 'ck-del-ticked') {
+        const rows = found.filter((i) => ui.checkTicked.has(i.key));
+        if (!rows.length) return undefined;
+        if (!window.confirm(`Remove ${rows.length} student${rows.length === 1 ? '' : 's'} from the class list?\n\n${rows.slice(0, 12).map((i) => i.studentId).join(', ')}${rows.length > 12 ? ', …' : ''}\n\nTheir results stay in the database but are hidden and no longer ranked.`)) return undefined;
+        const r = R.removeStudents(d, cls.id, rows.map((i) => i.studentId), now());
+        ui.checkTicked.clear(); toast(`${r.removed.length} removed`);
+        return commit(ctx, r.db, `Data check: ${r.removed.length} student${r.removed.length === 1 ? '' : 's'} removed`, cls.id);
+      }
+      const tr = b.closest('tr'), sid = tr ? tr.dataset.sid : '';
+      if (act === 'ck-fix') {
+        const to = chosen(tr);
+        if (!to) return toast('Pick a suggestion or type the correct ID first.', 'error');
+        const exists = d.students.some((x) => x.classId === cls.id && R.studentKey(x.id) === R.studentKey(to) && !x.removed);
+        if (exists && !window.confirm(`${to} already exists. Merge ${sid} into ${to}? Their results move over and ${sid} is removed.`)) return undefined;
+        const r = R.applyIdFixes(d, cls.id, [{ from: sid, to }], now());
+        if (r.failed.length) return toast(r.failed[0].error, 'error');
+        const a = r.applied[0];
+        toast(a.action === 'merge' ? `Merged into ${a.to}${a.conflicts ? ` (${a.conflicts} duplicate result${a.conflicts === 1 ? '' : 's'} hidden)` : ''}` : `Renamed to ${a.to}`);
+        return commit(ctx, r.db, `Data check: ${sid} → ${a.to}`, cls.id);
+      }
+      if (act === 'ck-dismiss') { const key = tr ? tr.dataset.ckRow : ''; return commit(ctx, R.setDismissed(d, [key], now()).db, '', null); }
+      if (act === 'ck-del') {
+        if (!window.confirm(`Remove ${sid} from the class list? Their saved results are kept but hidden and no longer ranked.`)) return undefined;
+        const r = R.removeStudent(d, cls.id, sid, now());
+        return r.ok ? commit(ctx, r.db, 'Data check: student removed', cls.id) : toast(r.errors[0].message, 'error');
+      }
+    }
+    if (act === 'ck-save-result' || act === 'ck-del-result' || act === 'ck-add-result') {
+      const tr = b.closest('tr'), pick = (f) => (tr.querySelector(`[data-e="${f}"]`) || {}).value ?? '';
+      if (act === 'ck-del-result') {
+        if (!window.confirm('Delete this result? It disappears from calculations but stays in the audit log.')) return undefined;
+        const r = R.deleteResult(d, b.dataset.id, { at: now(), reason: 'data check' });
+        return r.ok ? commit(ctx, r.db, 'Data check: result deleted', cls.id) : toast(r.errors[0].message, 'error');
+      }
+      if (act === 'ck-save-result') {
+        const r = R.editResult(d, b.dataset.id, { grade: pick('grade'), marks: pick('marks'), ca: pick('ca'), esa: pick('esa') }, { at: now(), reason: pick('reason') || 'data check' });
+        if (!r.ok) return toast(r.errors[0].message, 'error');
+        toast('Result corrected. The old values are kept in its history.'); return commit(ctx, r.db, 'Data check: result corrected', cls.id);
+      }
+      const mod = R.classModules(d, cls.id).find((m) => moduleMatches(m.code, b.dataset.code));
+      const who = val('#ckStudent') || ui.checkStudent;
+      if (!mod || !who) return toast('Choose a student first.', 'error');
+      const row = { classId: cls.id, studentId: who, moduleCode: mod.code, grade: pick('grade'), marks: pick('marks'), ca: pick('ca'), esa: pick('esa'), examType: R.defaultExamName(mod.semester), attempt: 1 };
+      const r = R.addResults(d, [row], { source: 'manual', at: now(), note: 'data check' });
+      if (!r.ok) return toast(r.problems[0].errors[0].message, 'error');
+      toast('Result added. Rankings updated.'); return commit(ctx, r.db, `Data check: ${mod.code} result added`, cls.id);
+    }
 
     if (act === 'self-save') { const r = R.setSelfIndex(d, val('#selfIndex'), now()); return commit(ctx, r.db, 'My index number set', cid()); }
     if (act === 'go-results') { ui.tab = 'exams'; return ctx.goResults(); }

@@ -23,13 +23,13 @@ export const DB_VERSION = 1;
 export const EXAM_TYPES = Object.freeze(['End-Semester (ESA)', 'Continuous Assessment (CA)', 'Repeat / Supplementary', 'Other']);
 
 export function emptyDb() {
-  return { version: DB_VERSION, seq: 0, activeClassId: null, selfStudentId: null, classes: [], students: [], modules: [], results: [], audit: [], snapshots: [], imports: [], exams: [], sheets: [], selfIndex: '', settings: { tieRule: POLICY.unspecified.tieRule.value, repeatGradeCap: POLICY.unspecified.repeatGradeCap.value, repeatAttemptRule: POLICY.unspecified.repeatAttemptRule.value } };
+  return { version: DB_VERSION, seq: 0, activeClassId: null, selfStudentId: null, classes: [], students: [], modules: [], results: [], audit: [], snapshots: [], imports: [], exams: [], sheets: [], dismissed: [], selfIndex: '', settings: { tieRule: POLICY.unspecified.tieRule.value, repeatGradeCap: POLICY.unspecified.repeatGradeCap.value, repeatAttemptRule: POLICY.unspecified.repeatAttemptRule.value } };
 }
 
 /** Student ids are matched ignoring case, spaces and punctuation: "ict/21/001" = "ICT 21 001". */
 export function studentKey(id) { return String(id ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 export function cleanStudentId(id) { return String(id ?? '').trim().replace(/\s+/g, ' ').toUpperCase(); }
-const nameKey = (n) => String(n ?? '').toLowerCase().replace(/[^a-z\u0d80-\u0dff\u0b80-\u0bff ]/g, ' ').replace(/\s+/g, ' ').trim();
+export const nameKey = (n) => String(n ?? '').toLowerCase().replace(/[^a-z\u0d80-\u0dff\u0b80-\u0bff ]/g, ' ').replace(/\s+/g, ' ').trim();
 
 function clone(db) { return structuredClone(db); }
 function nextId(db, prefix) { db.seq += 1; return `${prefix}${db.seq}`; }
@@ -350,7 +350,7 @@ export function parseBackup(text) {
   if (!db || typeof db !== 'object') return { ok: false, error: 'This is not a UniDesk results backup.' };
   for (const t of ['classes', 'students', 'modules', 'results', 'audit', 'snapshots', 'imports']) if (!Array.isArray(db[t])) return { ok: false, error: `The backup is missing the "${t}" table.` };
   if (Number(db.version) > DB_VERSION) return { ok: false, error: 'This backup was made by a newer version of UniDesk.' };
-  return { ok: true, db: { ...emptyDb(), ...db, exams: db.exams || [], sheets: db.sheets || [], settings: { ...emptyDb().settings, ...(db.settings || {}) } } };
+  return { ok: true, db: { ...emptyDb(), ...db, exams: db.exams || [], sheets: db.sheets || [], dismissed: db.dismissed || [], settings: { ...emptyDb().settings, ...(db.settings || {}) } } };
 }
 
 // ---------------------------------------------------------------- v2: no class list needed, exams, result sheets, per-tab clearing
@@ -524,4 +524,74 @@ export function studentSemester(db, classId, studentId, year, semester) {
   const modules = classModules(db, classId, year, semester);
   const index = indexResults(db.results.filter((r) => r.classId === classId && !r.deleted && studentKey(r.studentId) === studentKey(stu.id)));
   return { student: stu, calc: calculateSgpa(modules, index[stu.id] || {}, rankingOptions(db)) };
+}
+
+
+// ---------------------------------------------------------------- data check: merge, bulk fix, bulk delete, dismiss
+
+/**
+ * Merge a duplicate student (usually a mis-read ID) into the real one.
+ * Their results move over. If both already have a result for the same module/exam/attempt, the real student's row
+ * is kept and the duplicate's row is hidden (it stays in the audit log). The duplicate is removed from the class list.
+ */
+export function mergeStudents(db, classId, fromId, intoId, at) {
+  const d = clone(db);
+  const from = d.students.find((x) => x.classId === classId && studentKey(x.id) === studentKey(fromId) && !x.removed);
+  const into = d.students.find((x) => x.classId === classId && studentKey(x.id) === studentKey(intoId));
+  if (!from) return { ok: false, errors: [err('id', 'Student not found.', 'not-found')] };
+  if (!into) return { ok: false, errors: [err('id', `Student ${cleanStudentId(intoId)} is not in this class.`, 'not-found')] };
+  if (from === into) return { ok: false, errors: [err('id', 'Choose a different student to merge into.', 'invalid')] };
+  const stamp = at || new Date().toISOString();
+  if (into.removed) into.removed = false;
+  let moved = 0, conflicts = 0;
+  for (const r of d.results) {
+    if (r.classId !== classId || r.deleted || studentKey(r.studentId) !== studentKey(from.id)) continue;
+    const clash = d.results.some((x) => x !== r && x.classId === classId && !x.deleted && studentKey(x.studentId) === studentKey(into.id) && resultKey({ ...x, studentId: into.id }) === resultKey({ ...r, studentId: into.id }));
+    if (clash) { r.deleted = true; r.history.push({ at: stamp, before: { studentId: from.id }, reason: `merged into ${into.id}; ${into.id} already had this result` }); conflicts++; }
+    else { r.history.push({ at: stamp, before: { studentId: from.id }, reason: `student merged into ${into.id}` }); r.studentId = into.id; moved++; }
+  }
+  if (from.name && from.name !== from.id && (!into.name || into.name === into.id)) into.name = from.name;
+  const before = { ...from };
+  from.removed = true;
+  if (d.selfStudentId && studentKey(d.selfStudentId) === studentKey(from.id)) { d.selfStudentId = into.id; d.selfIndex = into.id; }
+  log(d, 'merge', 'student', from.id, before, { into: into.id, moved, conflicts }, '', stamp);
+  return { ok: true, db: d, moved, conflicts };
+}
+
+/**
+ * Apply several ID corrections in one go. Each fix is { from, to }. When `to` already belongs to a student the two are
+ * merged, otherwise the ID is simply renamed (results follow). A fix that cannot be applied is reported and skipped;
+ * the others still go through.
+ */
+export function applyIdFixes(db, classId, fixes, at) {
+  let d = db;
+  const applied = [], failed = [];
+  for (const f of fixes) {
+    const to = cleanStudentId(f.to);
+    if (!to) { failed.push({ ...f, error: 'No corrected ID given.' }); continue; }
+    const exists = d.students.some((x) => x.classId === classId && studentKey(x.id) === studentKey(to));
+    const res = exists ? mergeStudents(d, classId, f.from, to, at) : updateStudent(d, classId, f.from, { id: to }, at);
+    if (res.ok) { d = res.db; applied.push({ from: f.from, to, action: exists ? 'merge' : 'rename', moved: res.moved || 0, conflicts: res.conflicts || 0 }); }
+    else failed.push({ ...f, error: res.errors[0].message });
+  }
+  return { ok: true, db: d, applied, failed };
+}
+
+/** Remove several students at once (their results stay in the database, hidden, like the single remove). */
+export function removeStudents(db, classId, ids, at) {
+  let d = db;
+  const removed = [], failed = [];
+  for (const id of ids) {
+    const r = removeStudent(d, classId, id, at);
+    if (r.ok) { d = r.db; removed.push(id); } else failed.push(id);
+  }
+  return { ok: true, db: d, removed, failed };
+}
+
+/** Mark data-check findings as "this is fine" (keys come from analyzeIds), or bring them all back with keys = null. */
+export function setDismissed(db, keys, at) {
+  const d = clone(db);
+  d.dismissed = keys === null ? [] : [...new Set([...(d.dismissed || []), ...keys])];
+  log(d, keys === null ? 'restore' : 'dismiss', 'data-check', String(keys === null ? 'all' : keys.length), null, null, '', at);
+  return { ok: true, db: d };
 }
