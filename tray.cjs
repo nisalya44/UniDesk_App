@@ -34,6 +34,7 @@ function createBackground({ app, Tray, Menu, Notification, icon, file, window })
     },
     // Real exits (Quit, Windows shutting down) must never be turned into "hide".
     allowQuit() { quitting = true; },
+    isQuitting: () => quitting,
     onClose(event) {
       if (quitting || !status().enabled) return;
       try { ensureTray(); } catch { return; } // no tray icon means no way back, so close normally

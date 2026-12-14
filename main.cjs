@@ -3,6 +3,7 @@ const { createDrive } = require('./cloud.cjs');
 const { createStartup } = require('./startup.cjs');
 const { createBackground } = require('./tray.cjs');
 const { createOpener } = require('./open-files.cjs');
+const { createCloseGuard } = require('./close-guard.cjs');
 const { Tray, Menu, Notification, nativeImage } = require('electron');
 let mainWindow = null, background = null;
 const http = require('node:http');
@@ -41,7 +42,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   mainWindow = win;
-  win.on('close', event => background.onClose(event));
+  win.on('close', createCloseGuard({ window: () => win, isQuitting: () => background.isQuitting(), onClose: event => background.onClose(event) }));
   // The media player can pause itself when the window is out of sight.
   for (const name of ['minimize', 'hide']) win.on(name, () => win.webContents.send('window-hidden'));
   win.on('closed', () => { mainWindow = null; app.quit(); });
