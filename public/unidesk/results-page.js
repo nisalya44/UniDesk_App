@@ -12,7 +12,7 @@
  * app.js calls: renderResultsPage(ctx) -> html string, then mountResultsPage(root, ctx).
  */
 import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks, calculationSheet } from './gpa-rules.js';
-import { personalPosition } from './ranking-rules.js';
+import { personalPosition, explainRank } from './ranking-rules.js';
 import * as R from './results-db.js';
 import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen, rowsFromOcrCells } from './results-import.js';
 import { ocrSheetPages, grayToCanvas } from './sheet-ocr.js';
@@ -178,6 +178,7 @@ function viewDashboard(ctx, cls) {
       <p class="form-help">${sg.status === 'final' ? '' : 'Provisional: this GPA will change when the missing modules arrive. '}${esc(sg.outcome.label)}. * module ranking still provisional.</p></section>
     <section class="panel"><div class="panel-head"><div class="panel-title">My position</div></div>${neighbours}</section>
   </div>
+  ${rankExplain(ctx, calc, ranking, me)}
   <div class="two-panels">
     <section class="panel"><div class="panel-head"><div class="panel-title">GPA progression</div></div>${lineChart(hist.map((h, i) => ({ value: h.gpa, label: h.trigger || `Update ${i + 1}`, short: `#${i + 1}` })), { min: 0, max: 4, fmt: (v) => v.toFixed(4) })}</section>
     <section class="panel"><div class="panel-head"><div class="panel-title">Class rank movement</div><div class="panel-subtitle">Higher on the chart = better position</div></div>${lineChart(hist.map((h, i) => ({ value: h.rank, label: h.trigger || `Update ${i + 1}`, short: `#${i + 1}` })), { invert: true, fmt: (v) => Math.round(v) })}</section>
@@ -207,6 +208,24 @@ function viewCalc(ctx, cls) {
       <p style="font-size:18px;margin:6px 0"><b>CGPA ${formatGpa(cg.cgpa)}</b> · ${esc(cg.currentClass || '—')}${cg.status === 'final' ? '' : ' <span class="form-help">(class at the current CGPA; it can change when more results arrive)</span>'}</p>
       <p class="form-help">Class cut-offs (handbook): First Class 3.70 · Second Class (Upper) 3.30 · Second Class (Lower) 3.00 · Pass 2.00. ${nextClassHint(cg.cgpa)}.</p></section>`;
   return `<p class="form-help">${esc(me.id)}${me.name && me.name !== me.id ? ' · ' + esc(me.name) : ''} · calculated with the handbook rule SGPA = Σ(Ci × GPi) ÷ ΣCi, shown to 4 decimals like the official sheet.</p>${tables}${cgLine}`;
+}
+
+/** "How your rank is calculated": the exact modules, totals and counts behind the class rank on the Dashboard. */
+function rankExplain(ctx, calc, ranking, me) {
+  const { esc } = ctx;
+  const x = explainRank(calc, ranking, me.id);
+  if (!x.ranked) return `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div class="panel-title">How your rank is calculated</div></div><p class="form-help">${ranking.status === 'no-results' ? 'Your rank appears once result sheets are added.' : 'You are not ranked yet: the ranking only compares students who have a result for every module in the comparison (see the note under the filters above).'}</p></section>`;
+  const rows = x.used.map((l) => `<tr><td>${esc(l.name)} <span class="form-help">${esc(l.code)}</span></td><td>${l.credits}</td><td><b>${esc(l.grade)}</b></td><td>${l.gp.toFixed(2)}</td><td>${l.qp.toFixed(2)}</td></tr>`).join('');
+  const skipped = x.notCompared.length ? `<p class="form-help"><b>Not in this comparison yet:</b> ${x.notCompared.map((m) => `${esc(m.name)} (${esc(m.code)}, ${m.credits} cr${m.myGrade ? `, you have ${esc(m.myGrade)}` : ', you have no result'})`).join('; ')}. Fewer than half of the class have a result sheet for ${x.notCompared.length === 1 ? 'it' : 'them'}, so ${x.notCompared.length === 1 ? 'it is' : 'they are'} left out for everybody. Add ${x.notCompared.length === 1 ? 'its' : 'their'} result sheet in the Exams tab and the rank is recalculated on all modules (your semester GPA then matches the official sheet).</p>` : '';
+  const tieNote = x.tied ? `${x.tied} other student${x.tied === 1 ? ' has' : 's have'} exactly the same GPA, so you share this rank (tie rule: equal GPA = equal rank, next rank skipped).` : 'Nobody else has exactly the same GPA.';
+  return `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">How your rank is calculated</div><div class="panel-subtitle">${x.status === 'final' ? 'Final: every student has all modules' : 'Provisional: compared on the modules most of the class has results for'}</div></div></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Module compared</th><th>Credits</th><th>Grade</th><th>GP</th><th>Credits × GP</th></tr></thead><tbody>${rows}
+      <tr style="font-weight:700"><td>Total</td><td>${x.totalCredits}</td><td></td><td></td><td>${x.totalQp.toFixed(2)}</td></tr></tbody></table></div>
+    <ol class="form-help" style="line-height:1.7;margin:10px 0 0 18px">
+      <li>Ranking GPA = ${x.totalQp.toFixed(2)} ÷ ${x.totalCredits} = <b>${formatGpa(x.gpa)}</b> (only the modules above).</li>
+      <li>Every ranked student gets their own ranking GPA on the same modules (${x.total} of ${x.rosterSize} students ranked; students missing one of these modules are not ranked yet).</li>
+      <li><b>${x.higher}</b> student${x.higher === 1 ? ' has' : 's have'} a higher GPA than ${formatGpa(x.gpa)}. ${esc(tieNote)}</li>
+      <li>Rank = ${x.higher} ahead + 1 = <b>${ordinal(x.rank)} of ${x.total}</b>.</li></ol>${skipped}</section>`;
 }
 
 function viewRankings(ctx, cls) {

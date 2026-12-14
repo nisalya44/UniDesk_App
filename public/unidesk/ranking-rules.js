@@ -169,6 +169,35 @@ export function personalPosition(ranking, studentId) {
   };
 }
 
+/**
+ * Explain a student's semester rank step by step (for the Dashboard).
+ * calc: computeSemester() result, ranking: rankSemester()/rankingWithMovement() result, studentId: the student.
+ * Returns the modules the ranking GPA was built from, the totals, how many students are ahead / tied, and which
+ * modules were NOT compared yet. Pure and testable; the numbers are exactly the ones the ranking itself used.
+ */
+export function explainRank(calc, ranking, studentId) {
+  const rows = ranking.rows.filter((r) => r.ranked);
+  const mine = rows.find((r) => r.id === studentId) || null;
+  const mySgpa = calc.mySgpa;
+  if (!mine || !mySgpa) return { ranked: false };
+  const common = new Set((ranking.commonModules || []).map((c) => moduleKey(c)));
+  const final = ranking.status === 'final';
+  const lines = mySgpa.lines;
+  const used = lines.filter((l) => l.status === 'graded' && (final || common.has(moduleKey(l.code))));
+  const totalCredits = used.reduce((a, l) => a + l.credits, 0);
+  const totalQp = used.reduce((a, l) => a + l.weightedPoints, 0);
+  const notCompared = final ? [] : lines.filter((l) => l.gpaEligible && !['non-gpa', 'exempt', 'no-credits'].includes(l.status) && !common.has(moduleKey(l.code)))
+    .map((l) => ({ code: l.code, name: l.name, credits: l.credits, myGrade: l.grade || null }));
+  const higher = rows.filter((r) => r.rankingGpa > mine.rankingGpa).length;
+  const tied = rows.filter((r) => r.id !== studentId && r.rankingGpa === mine.rankingGpa).length;
+  return {
+    ranked: true, status: ranking.status, rank: mine.rank, total: ranking.total, rosterSize: ranking.rosterSize,
+    gpa: totalCredits ? totalQp / totalCredits : null, totalCredits, totalQp,
+    used: used.map((l) => ({ code: l.code, name: l.name, credits: l.credits, grade: l.grade, gp: l.gradePoint, qp: l.weightedPoints })),
+    notCompared, higher, tied, tieRule: 'competition',
+  };
+}
+
 /** Compare a ranking against an earlier snapshot. Positive movement = moved UP the table. */
 export function withMovement(ranking, snapshot) {
   const prev = new Map((snapshot?.rows || []).map((r) => [r.id, r.rank]));

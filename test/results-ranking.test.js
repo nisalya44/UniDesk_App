@@ -237,3 +237,28 @@ test('large class (500 students x 8 modules) recalculates quickly', () => {
   assert.equal(calc.ranking.status, 'final');
   assert.ok(elapsed < 8000, `took ${elapsed}ms`);
 });
+
+// ---- explainRank: the Dashboard's "How your rank is calculated"
+import { explainRank } from '../public/unidesk/ranking-rules.js';
+import * as RDB from '../public/unidesk/results-db.js';
+
+test('explainRank shows the modules, totals, students ahead and the modules not compared yet', () => {
+  let d = RDB.emptyDb(); d = RDB.ensureClass(d, { program: 'BICT' }).db; const cid = d.activeClassId;
+  d = RDB.syncModules(d, cid, [{ name: 'A', code: 'ISC 1013', year: 1, semester: 1 }, { name: 'B', code: 'ISC 1022', year: 1, semester: 1 }, { name: 'English', code: 'ISC 1062', year: 1, semester: 1 }]).db;
+  d = RDB.adoptStudents(d, cid, ['S1', 'S2', 'S3', 'S4'].map((id) => ({ id, name: id }))).db;
+  d = RDB.setSelfIndex(d, 'S3').db;
+  const g = { S1: ['A', 'A'], S2: ['A', 'A'], S3: ['B+', 'A'], S4: ['C', 'C'] };
+  const rows = Object.entries(g).flatMap(([studentId, [a, b]]) => [{ classId: cid, studentId, moduleCode: 'ISC 1013', grade: a }, { classId: cid, studentId, moduleCode: 'ISC 1022', grade: b }]);
+  rows.push({ classId: cid, studentId: 'S3', moduleCode: 'ISC 1062', grade: 'A-' }); // only me has English: fewer than half the class
+  d = RDB.addResults(d, rows, { onlyValid: true }).db;
+  const calc = RDB.computeSemester(d, cid, 1, 1), ranking = RDB.rankingWithMovement(d, calc);
+  const x = explainRank(calc, ranking, 'S3');
+  assert.equal(x.ranked, true);
+  assert.deepEqual(x.used.map((u) => u.code).sort(), ['ISC 1013', 'ISC 1022']);
+  assert.equal(x.totalCredits, 5);
+  assert.ok(Math.abs(x.totalQp - (3 * 3.3 + 2 * 4)) < 1e-9);
+  assert.equal(x.higher, 2); assert.equal(x.tied, 0); assert.equal(x.rank, 3); // two students (S1, S2) are ahead: 2 + 1
+  assert.deepEqual(x.notCompared.map((m) => m.code), ['ISC 1062']);
+  assert.equal(x.notCompared[0].myGrade, 'A-');
+  assert.equal(explainRank(calc, ranking, 'nobody').ranked, false);
+});
