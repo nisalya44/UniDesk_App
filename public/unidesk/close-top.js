@@ -4,8 +4,8 @@ export function closeTop(doc) {
   // PDF and image viewers share the top layer; the one added last is in front.
   const viewer = [...doc.querySelectorAll('.pv, .iv')].pop();
   const button = viewer
-    // With several PDFs in tabs, only the active tab is closed.
-    ? viewer.querySelector('.pv-tabs button.on + button') || viewer.querySelector('[data-a="close"]')
+    // The window's ✕ closes the whole viewer with all its tabs; a tab's own × closes just that tab.
+    ? viewer.querySelector('[data-a="close"]')
     : doc.querySelector('#modalRoot [data-close-modal]') || doc.querySelector('.xp:not(.mini) .xp-close');
   button?.click();
   return !!button;

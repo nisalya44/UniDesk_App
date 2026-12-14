@@ -11,8 +11,13 @@ const fileName = el => (el.querySelector('.pv-tabs button.on')?.textContent || e
 // One tab is closed at a time, the same way the window's ✕ does it.
 const shut = el => (el.querySelector('.pv-tabs button.on + button') || el.querySelector('[data-a="close"]'))?.click();
 
-function unminimize(doc, el) {
+/** Brings a minimised file back to the size it had before. */
+export function reveal(el) {
   el.classList.remove('is-min');
+  if (el.style) el.style.bottom = '';
+}
+function unminimize(doc, el) {
+  reveal(el);
   refit(doc);
 }
 
@@ -42,6 +47,9 @@ export function minimize(doc) {
   }
   leaveFullscreen(doc);
   chip(doc, el);
+  // Several minimised files stack upwards instead of sitting on top of each other.
+  const others = [...doc.querySelectorAll(LAYERS)].filter(e => e !== el && has(e, 'is-min')).length;
+  if (el.style && others) el.style.bottom = `${16 + others * 52}px`;
   el.classList.add('is-min');
   return true;
 }

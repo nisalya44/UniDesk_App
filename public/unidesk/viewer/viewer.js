@@ -1,5 +1,5 @@
 import { clampZoom, clampPage, fitZoom, outputScale } from './rules.js';
-import { windowAction } from '../window-actions.js';
+import { windowAction, reveal } from '../window-actions.js';
 
 let root, lib, tabs = [], cur, observer, matches = [], query = '';
 const $ = s => root.querySelector(s);
@@ -38,7 +38,7 @@ function shell() {
 }
 
 export async function openPdf(blob, name) {
-  if (!root) shell();
+  if (!root) shell(); else reveal(root); // opening another file brings a minimised viewer back, in a new tab
   const key = `${name}:${blob.size}`, have = tabs.find(t => t.key === key);
   if (have) return show(have);
   try {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { minimize, restoreDown, windowAction } from '../public/unidesk/window-actions.js';
+import { minimize, restoreDown, windowAction, reveal } from '../public/unidesk/window-actions.js';
 
 class El {
   constructor(className = '', q = {}) { this.className = className; this.q = q; this.kids = []; this.handlers = {}; this.clicks = 0; this.isConnected = true; this.attrs = {}; }
@@ -47,4 +47,11 @@ test('closing from the bar closes the file', () => {
   const el = pdf(), d = doc(el);
   minimize(d); el.querySelector('.win-chip').kids[1].click();
   assert.equal(el.q['[data-a="close"]'].clicks, 1);
+});
+test('a second minimised file stacks above the first, and reveal brings a file back', () => {
+  const a = pdf(), b = pdf(); a.style = {}; b.style = {};
+  const d = doc(a, b);
+  minimize(d); minimize(d);
+  assert.equal(b.style.bottom, undefined); assert.equal(a.style.bottom, '68px');
+  reveal(a); assert.ok(!a.classList.contains('is-min')); assert.equal(a.style.bottom, '');
 });
