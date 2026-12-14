@@ -4,6 +4,7 @@ const { createStartup } = require('./startup.cjs');
 const { createBackground } = require('./tray.cjs');
 const { createOpener } = require('./open-files.cjs');
 const { createCloseGuard } = require('./close-guard.cjs');
+const { createWindowGuard } = require('./window-guard.cjs');
 const { Tray, Menu, Notification, nativeImage } = require('electron');
 let mainWindow = null, background = null;
 const http = require('node:http');
@@ -43,8 +44,12 @@ function createWindow() {
   });
   mainWindow = win;
   win.on('close', createCloseGuard({ window: () => win, isQuitting: () => background.isQuitting(), onClose: event => background.onClose(event) }));
+  // Minimise and restore-down go to the open file first; the app only follows when nothing is open.
+  const windowGuard = createWindowGuard({ window: () => win });
   // The media player can pause itself when the window is out of sight.
-  for (const name of ['minimize', 'hide']) win.on(name, () => win.webContents.send('window-hidden'));
+  win.on('minimize', async () => { if (!(await windowGuard.minimize()) && !win.isDestroyed()) win.webContents.send('window-hidden'); });
+  win.on('hide', () => win.webContents.send('window-hidden'));
+  win.on('unmaximize', () => { void windowGuard.restoreDown(); });
   win.on('closed', () => { mainWindow = null; app.quit(); });
   // Windows shutting down or signing out must not be blocked by the tray.
   win.on('query-session-end', () => background.allowQuit());

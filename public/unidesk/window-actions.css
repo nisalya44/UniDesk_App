@@ -1,0 +1,10 @@
+/* Minimised file: a small bar at the bottom-left. Restored-down file: a floating window. */
+.pv .win-chip,.iv .win-chip{display:none}
+html .pv.is-min,html .iv.is-min{inset:auto auto 16px 16px;width:min(360px,calc(100vw - 32px));height:auto;flex-direction:row;overflow:hidden;border-radius:12px;background:#20222a;color:#fff;box-shadow:0 10px 30px #0007,0 0 0 1px #fff2}
+.pv.is-min>:not(.win-chip),.iv.is-min>:not(.win-chip){display:none!important}
+.pv.is-min>.win-chip,.iv.is-min>.win-chip{display:flex;flex:1;min-width:0;align-items:center}
+.pv .win-chip button,.iv .win-chip button{background:none;color:inherit;border:0;border-radius:0;padding:12px 14px;font:13px system-ui,sans-serif;cursor:pointer}
+.pv .win-chip button:hover,.iv .win-chip button:hover{background:#ffffff1a}
+.win-chip-open{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.win-chip-close{font-size:18px;line-height:1}
+html .pv.is-float,html .iv.is-float{inset:6vh 7vw;overflow:hidden;border-radius:12px;box-shadow:0 0 0 100vmax rgba(0,0,0,.35),0 24px 70px rgba(0,0,0,.55)}

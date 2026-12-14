@@ -1,4 +1,5 @@
 import { clampZoom, clampPage, fitZoom, outputScale } from './rules.js';
+import { windowAction } from '../window-actions.js';
 
 let root, lib, tabs = [], cur, observer, matches = [], query = '';
 const $ = s => root.querySelector(s);
@@ -16,7 +17,7 @@ function shell() {
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
   <input type="search" class="pv-find" placeholder="Find, then Enter" aria-label="Find in document"><span class="pv-hits" aria-live="polite"></span>
-  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('copy', 'Save copy', 'Ctrl+S')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
@@ -33,7 +34,7 @@ function shell() {
     const el = [...$('.pv-main').children].find(p => p.offsetTop + p.offsetHeight - $('.pv-main').offsetTop > top + 40);
     if (el) { cur.page = +el.dataset.n; $('.pv-num').value = cur.page; save(); } };
   $('.pv-main').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoom(cur.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
-  window.addEventListener('keydown', keys, true);
+  window.addEventListener('keydown', keys, true); window.addEventListener('resize', resized);
 }
 
 export async function openPdf(blob, name) {
@@ -148,6 +149,7 @@ async function act(a) {
   if (a === 'open') return $('input[type=file]').click();
   if (a === 'close') return close();
   if (!cur) return;
+  if (a === 'min' || a === 'restore') return windowAction(document, a === 'min' ? 'minimize' : 'restore');
   if (a === 'side' || a === 'toc') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) a === 'side' ? thumbs() : contents(); return layout(); }
   if (a === 'in' || a === 'out') return zoom(cur.scale * (a === 'in' ? 1.25 : 0.8));
   if (a === 'page' || a === 'width' || a === 'actual') cur.mode = a;
@@ -160,7 +162,12 @@ async function act(a) {
   save(); layout();
 }
 
+// Fit-to-page and fit-to-width follow the window when it is restored down or resized.
+let resizing;
+const resized = () => { clearTimeout(resizing); resizing = setTimeout(() => { if (root && cur && !root.classList.contains('is-min') && ['page', 'width'].includes(cur.mode)) layout(); }, 150); };
+
 function keys(e) {
+  if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
   const k = e.key.toLowerCase(), typing = /INPUT|SELECT/.test(e.target.tagName);
   const ctrl = { o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
   let a = e.ctrlKey ? ctrl[k] : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
@@ -178,4 +185,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); root.remove(); root = null; }
+function close() { observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; }

@@ -1,4 +1,5 @@
 import { clampZoom, fitZoom, zoomAt, step } from './image-rules.js';
+import { windowAction } from '../window-actions.js';
 
 const ADJUST = [['brightness', 0, 200, 100, '%'], ['contrast', 0, 200, 100, '%'], ['saturate', 0, 200, 100, '%'], ['hue-rotate', 0, 360, 0, 'deg'], ['grayscale', 0, 100, 0, '%'], ['sepia', 0, 100, 0, '%'], ['invert', 0, 100, 0, '%'], ['blur', 0, 20, 0, 'px']];
 let root, items, index, s, info, timer, observer, ticket, urls = new Map();
@@ -24,7 +25,7 @@ export function openImages(list, start = 0) {
   root.innerHTML = `<div class="iv-bar">${b('open', 'Open', 'Open images (Ctrl+O)')}${b('prev', '‹', 'Previous (←)')}${b('next', '›', 'Next (→)')}${b('out', '−', 'Zoom out (-)')}<span class="iv-zoom"></span>${b('in', '+', 'Zoom in (+)')}
   ${b('fit', 'Fit', 'Fit window (0)')}${b('actual', '100%', 'Actual size (1)')}${b('width', 'Width', 'Fit width (2)')}${b('height', 'Height', 'Fit height (3)')}${b('rot', '⟳', 'Rotate (R)')}${b('fh', '⇋', 'Flip horizontal (H)')}${b('fv', '⇵', 'Flip vertical (V)')}
   ${b('fav', '☆', 'Favourite (F)')}${b('slide', '▶', 'Slideshow (S)')}<select aria-label="Slideshow interval"><option value="3">3s</option><option value="5">5s</option><option value="10">10s</option></select>
-  ${b('edit', 'Adjust', 'Adjust (Ctrl+E)')}${b('info', 'Info', 'Information (I)')}${b('bg', 'BG', 'Background')}${b('copy', 'Copy', 'Copy image (Ctrl+C)')}${b('save', 'Save copy', 'Save edited copy (Ctrl+S)')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close (Esc)')}<span class="iv-msg" aria-live="polite"></span></div>
+  ${b('edit', 'Adjust', 'Adjust (Ctrl+E)')}${b('info', 'Info', 'Information (I)')}${b('bg', 'BG', 'Background')}${b('copy', 'Copy', 'Copy image (Ctrl+C)')}${b('save', 'Save copy', 'Save edited copy (Ctrl+S)')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close (Esc)')}<span class="iv-msg" aria-live="polite"></span></div>
   <div class="iv-body"><div class="iv-stage"></div><aside class="iv-panel" hidden></aside></div><div class="iv-strip"></div><input type="file" accept="image/*" multiple hidden>`;
   if (!document.querySelector('link[data-iv]')) document.head.append(css);
   document.body.append(root);
@@ -108,6 +109,7 @@ async function act(a) {
   if (a === 'open') return $('input[type=file]').click();
   if (a === 'close') return close();
   if (a === 'prev' || a === 'next') return show(step(index, a === 'next' ? 1 : -1, items.length));
+  if (a === 'min' || a === 'restore') return windowAction(document, a === 'min' ? 'minimize' : 'restore');
   if (a === 'full') return document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
   if (a === 'slide') { if (timer) { clearInterval(timer); timer = null; } else timer = setInterval(() => act('next'), $('select').value * 1000); $('[data-a=slide]').textContent = timer ? '⏸' : '▶'; return; }
   if (a === 'bg') { const all = ['dark', 'light', 'checker']; root.dataset.bg = all[(all.indexOf(root.dataset.bg || 'dark') + 1) % 3]; return; }
@@ -130,6 +132,7 @@ async function act(a) {
 }
 
 function keys(e) {
+  if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
   e.stopPropagation();
   const k = e.key.toLowerCase();
   if (/INPUT|SELECT/.test(e.target.tagName) && k !== 'escape' && !e.ctrlKey) return;
