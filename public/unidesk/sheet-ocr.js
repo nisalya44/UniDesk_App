@@ -19,6 +19,33 @@ const ID_CHARS = 'ICT/0123456789';
 const GRADE_CHARS = 'ABCDEFSNW+-()& ';
 
 /**
+ * OCR often loses the small "+" or "-" after a grade on low-resolution scans, so look at the ink itself:
+ * a second blob right of the letter is the sign. Flat = "-", about as tall as wide = "+".
+ * Returns '+', '-' or null (no separate blob: keep what OCR read).
+ */
+export function signFromInk(img, y0, y1) {
+  const top = Math.max(0, Math.floor(y0) - 4), bottom = Math.min(img.height, Math.ceil(y1) + 4);
+  const blobs = [];
+  let cur = null;
+  for (let x = 0; x < img.width; x++) {
+    let lo = -1, hi = -1;
+    for (let y = top; y < bottom; y++) if (img.data[y * img.width + x] < 128) { if (lo < 0) lo = y; hi = y; }
+    if (lo < 0) { cur = null; continue; }
+    if (!cur) blobs.push((cur = { x0: x, x1: x, lo, hi }));
+    else { cur.x1 = x; cur.lo = Math.min(cur.lo, lo); cur.hi = Math.max(cur.hi, hi); }
+  }
+  const real = blobs.filter((b) => b.x1 - b.x0 >= 4);
+  if (real.length !== 2) return null;
+  const [letter, sign] = real;
+  const lh = letter.hi - letter.lo + 1, sh = sign.hi - sign.lo + 1, sw = sign.x1 - sign.x0 + 1;
+  const middle = (sign.lo + sign.hi) / 2;
+  if (sw > (letter.x1 - letter.x0 + 1) * 1.1 || middle < letter.lo || middle > letter.hi) return null;
+  if (sh <= lh * 0.38 && sw >= sh * 1.1) return '-';
+  if (sh >= lh * 0.4 && sh <= lh * 0.85 && sw >= sh * 0.6) return '+';
+  return null;
+}
+
+/**
  * @param pages   [{ width, height, rgba }]
  * @param opts    { createWorker, workerOptions, toImage(prepared) -> OCR input, onProgress(done,total,message) }
  * @returns       { cells:[{id,grade,idConf,gradeConf,page}], fallbackLines:string[], pagesWithoutTables:number[] }
@@ -46,13 +73,13 @@ export async function ocrSheetPages(pages, { createWorker, workerOptions = {}, t
         fallbackLines.push(...t.data.text.split('\n').map((l) => l.trim()).filter(Boolean));
         continue;
       }
-      for (const t of tables) {
+      for (const [ti, t] of tables.entries()) {
         const idImg = prepareColumn(gray, pg.width, pg.height, { x0: t.xs[0], x1: t.xs[1], y0: t.y0, y1: t.y1 });
         const grImg = prepareColumn(gray, pg.width, pg.height, { x0: t.xs[1], x1: t.xs[t.xs.length - 1], y0: t.y0, y1: t.y1 });
         if (!idImg || !grImg) continue;
         const a = (await idWorker.recognize(toImage(idImg), {}, { blocks: true })).data;
         const b = (await gradeWorker.recognize(toImage(grImg), {}, { blocks: true })).data;
-        const lines = (d) => (d.lines || []).map((l) => ({ text: l.text.trim(), yc: (l.bbox.y0 + l.bbox.y1) / 2, conf: l.confidence })).filter((l) => l.text);
+        const lines = (d) => (d.lines || []).map((l) => ({ text: l.text.trim(), yc: (l.bbox.y0 + l.bbox.y1) / 2, y0: l.bbox.y0, y1: l.bbox.y1, conf: l.confidence })).filter((l) => l.text);
         const L = lines(a), G = lines(b);
         const rowH = L.length > 1 ? (L[L.length - 1].yc - L[0].yc) / (L.length - 1) : 60;
         const used = new Set();
@@ -60,7 +87,9 @@ export async function ocrSheetPages(pages, { createWorker, workerOptions = {}, t
           let best = -1;
           G.forEach((g, i) => { if (!used.has(i) && Math.abs(g.yc - l.yc) < rowH * 0.6 && (best < 0 || Math.abs(g.yc - l.yc) < Math.abs(G[best].yc - l.yc))) best = i; });
           if (best >= 0) used.add(best);
-          cells.push({ id: l.text.replace(/\s+/g, ''), grade: best >= 0 ? G[best].text.replace(/\s+/g, ' ') : '', idConf: l.conf, gradeConf: best >= 0 ? G[best].conf : 0, page: p + 1, row: li });
+          const letter = best >= 0 && /^([ABC])[+-]?$/.exec(G[best].text.replace(/\s+/g, ''));
+          if (letter && grImg.data) { const sign = signFromInk(grImg, G[best].y0, G[best].y1); if (sign) G[best].text = letter[1] + sign; }
+          cells.push({ id: l.text.replace(/\s+/g, ''), grade: best >= 0 ? G[best].text.replace(/\s+/g, ' ') : '', idConf: l.conf, gradeConf: best >= 0 ? G[best].conf : 0, page: p + 1, row: li, table: `${p + 1}-${ti}`, pos: Math.round((l.yc - L[0].yc) / rowH) });
         }
       }
       onProgress(p + 1, pages.length, `Page ${p + 1} of ${pages.length} done`);

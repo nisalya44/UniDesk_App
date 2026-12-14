@@ -20,7 +20,7 @@ import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } fr
 
 const KEY = 'unidesk.results.v1';
 const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
-const READER = '[reader v4]';
+const READER = '[reader v5]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
 const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
 let db = null;
@@ -104,11 +104,21 @@ function progressBox(text) {
   if (!el) { el = document.createElement('div'); el.id = 'ocrProgress'; el.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:9999;background:#161a2b;color:#fff;border:1px solid #6366f1;border-radius:12px;padding:14px 18px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.45)'; document.body.append(el); }
   el.textContent = text;
 }
+function enlarge(page, times) {
+  const src = document.createElement('canvas'); src.width = page.width; src.height = page.height;
+  src.getContext('2d').putImageData(new ImageData(page.rgba, page.width, page.height), 0, 0);
+  const c = document.createElement('canvas'); c.width = page.width * times; c.height = page.height * times;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(src, 0, 0, c.width, c.height);
+  return { ...page, width: c.width, height: c.height, rgba: x.getImageData(0, 0, c.width, c.height).data };
+}
 async function ocrPdf(ctx, file, { moduleCode, selfIndex }) {
   const Tesseract = await loadTesseract();
   progressBox('Preparing pages for the offline reader…');
   try {
-    const pages = await ctx.renderPdfPages(file);
+    // Small render + smooth enlarge: much cleaner letters from low-resolution scans than rendering large.
+    const pages = (await ctx.renderPdfPages(file, { scale: 1.4 })).map((p) => enlarge(p, 2));
     const base = new URL('./vendor/ocr/', import.meta.url).href;
     const ocr = await ocrSheetPages(pages, {
       createWorker: Tesseract.createWorker,
@@ -252,8 +262,12 @@ function moduleExamRow(ctx, cls, m, exam) {
   const sheets = m.code ? R.sheetsFor(d, cls.id, m.code, exam.name) : [];
   const codeCell = m.code ? `<b>${esc(m.code)}</b>` : `<input class="filter-input" style="min-width:110px;width:120px" placeholder="e.g. IIC 1082" data-code-input="${esc(m.id)}"><button class="button button-quiet" data-act="set-code" data-mid="${esc(m.id)}">Save code</button>`;
   const sheetCell = sheets.length ? sheets.map((sh) => `<div class="form-help">📄 ${esc(sh.fileName)} · ${sh.rows} rows · ${esc(sh.at.slice(0, 10))} <button class="button button-quiet" data-act="sheet-remove" data-sheet="${sh.id}" data-mid="${esc(m.id)}" data-exam="${esc(exam.name)}" title="Remove this sheet and its results">✕</button></div>`).join('') : '<span class="form-help">No result sheet yet</span>';
-  return `<tr><td>${codeCell}</td><td>${esc(m.name)}</td><td>${sheetCell}</td><td>${myLine(d, cls.id, m, exam)}</td><td><label class="button button-secondary" style="cursor:pointer">＋ Add result sheet<input type="file" hidden accept=".pdf,.csv,.txt,.xlsx,image/*" data-sheet-file data-mid="${esc(m.id)}" data-exam="${esc(exam.name)}"></label></td></tr>`;
+  const saved = m.code ? R.classModules(d, cls.id).find((x) => moduleMatches(x.code, m.code)) : null;
+  const gpaBox = saved ? `<label class="form-help" style="display:block;cursor:pointer;margin-top:4px"><input type="checkbox" data-gpa="${esc(m.code)}" ${saved.gpa !== false ? 'checked' : ''}> Counts for GPA</label>` : '';
+  return `<tr><td>${codeCell}</td><td>${esc(m.name)}${gpaBox}</td><td>${sheetCell}</td><td>${myLine(d, cls.id, m, exam)}</td><td><label class="button button-secondary" style="cursor:pointer">＋ Add result sheet<input type="file" hidden accept=".pdf,.csv,.txt,.xlsx,image/*" data-sheet-file data-mid="${esc(m.id)}" data-exam="${esc(exam.name)}"></label></td></tr>`;
 }
+
+const tickable = (rv) => rv.rows.filter((r) => !['unmatched', 'invalid', 'duplicate', 'missing'].includes(r.status));
 
 function reviewPanel(ctx, cls) {
   const { esc } = ctx, rv = ui.review;
@@ -273,7 +287,7 @@ function reviewPanel(ctx, cls) {
   }).join('');
   const c = (st) => rv.rows.filter((r) => r.status === st).length;
   return `<div class="panel" style="margin:14px 0;border-color:var(--blue)"><div class="panel-head"><div><div class="panel-title">Review: ${esc(rv.fileName)}</div><div class="panel-subtitle">${esc(rv.moduleName)} · ${esc(rv.examName)} · ${rv.rows.length} rows: ${c('ok') + c('new')} ready, ${c('check')} to check, ${c('duplicate')} already saved, ${c('missing') + c('invalid') + c('unmatched')} incomplete</div></div>
-    <div class="filter-row" style="margin:0"><button class="button button-secondary" data-act="open-original">Open original</button><button class="button button-primary" data-act="import-save">Save ticked rows</button><button class="button button-quiet" data-act="import-cancel">Discard</button></div></div>
+    <div class="filter-row" style="margin:0"><button class="button button-secondary" data-act="import-tick-all">${tickable(rv).every((r) => rv.picked.has(r.index)) ? 'Untick all' : `Tick all (${tickable(rv).length})`}</button><button class="button button-secondary" data-act="open-original">Open original</button><button class="button button-primary" data-act="import-save">Save ticked rows</button><button class="button button-quiet" data-act="import-cancel">Discard</button></div></div>
     <div class="form-grid"><div class="form-field"><label>Module code for this sheet</label><input id="rvCode" value="${esc(rv.moduleCode)}" placeholder="e.g. IIC 1082"><span class="form-help">${esc(rv.codeNote || '')}</span></div></div>
     ${rv.warn ? `<p style="color:var(--red)"><b>⚠ ${esc(rv.warn)}</b></p>` : ''}
     ${(rv.notes || []).map((n) => `<p class="form-help">ℹ ${esc(n)}</p>`).join('')}
@@ -410,9 +424,14 @@ function bind(root, ctx) {
   function dbForReview(rv) {
     const m = appMod(rv.moduleId);
     if (!m || !rv.moduleCode) return load();
-    const r = R.upsertModule(load(), { classId: cid(), code: rv.moduleCode, name: m.name, year: m.year, semester: m.semester }, now());
-    return r.ok ? r.db : load();
+    let d = load();
+    // Adding the same file again replaces its old results, instead of calling every row "already saved".
+    if (replaces(d, rv)) d = R.clearResults(d, cid(), { moduleCode: rv.moduleCode, examName: rv.examName }, now()).db;
+    const have = R.classModules(d, cid()).find((x) => moduleMatches(x.code, rv.moduleCode));
+    const r = R.upsertModule(d, { classId: cid(), code: rv.moduleCode, name: m.name, year: m.year, semester: m.semester, gpa: have ? have.gpa : true, exempt: have ? have.exempt : false }, now());
+    return r.ok ? r.db : d;
   }
+  const replaces = (d, rv) => R.sheetsFor(d, cid(), rv.moduleCode, rv.examName).some((s) => s.fileName === rv.fileName);
   function rebuild(rv) {
     rv.rows = buildReview(dbForReview(rv), cid(), rv.extracted.map((r) => ({ ...r, moduleCode: rv.moduleCode, examType: rv.examName, attempt: rv.attempt })), { moduleCode: rv.moduleCode, allowNew: true });
     const keep = new Set([...rv.picked].filter((i) => rv.rows[i] && !['unmatched', 'invalid', 'duplicate', 'missing'].includes(rv.rows[i].status)));
@@ -448,6 +467,7 @@ function bind(root, ctx) {
       if (res.repaired && res.repaired.length) notes.push(`${res.repaired.length} index number(s) were repaired from the numbering sequence: ${res.repaired.map((r) => `${r.from || '?'} → ${r.to}`).join(', ')}.`);
       if (res.gaps && res.gaps.length) notes.push(`Index numbers that may be missing from the sheet: ${res.gaps.join(', ')}.`);
       const rv = { moduleId: m.id, moduleName: m.name, moduleCode: code, examName: exam.name, attempt: exam.attempt || 1, file, fileName: file.name, extracted: res.rows, rows: [], picked: new Set(), notes, warn: '', codeNote: m.code ? 'Taken from the module.' : det.code ? `Detected from the ${det.fromName ? 'file name' : 'sheet'}. Change it if wrong.` : 'No code found in the file or its name. Type it here.' };
+      if (replaces(d, rv)) notes.push('This file was added before. Saving replaces its old results.');
       if (m.code && det.code && R.studentKey(det.code) !== R.studentKey(m.code)) rv.warn = `This sheet looks like ${det.code} but the module is ${m.code}. Check you chose the right module.`;
       if (det.conflict) rv.warn = `The file name says ${det.fromName} but the sheet says ${det.fromText}. Check the module code.`;
       void detected0;
@@ -477,6 +497,14 @@ function bind(root, ctx) {
       if (!window.confirm('Restoring replaces ALL results data currently stored in UniDesk. Continue?')) return undefined;
       db = p.db; persist(ctx); toast('Results backup restored'); return reload();
     }
+    if (t.matches('[data-gpa]')) {
+      const d = load(), id = d.activeClassId;
+      const saved = R.classModules(d, id).find((x) => moduleMatches(x.code, t.dataset.gpa));
+      if (!saved) return undefined;
+      const r = R.upsertModule(d, { ...saved, gpa: t.checked }, new Date().toISOString());
+      if (!r.ok) return toast(r.errors[0].message, 'error');
+      return commit(ctx, r.db, `${saved.code} ${t.checked ? 'counts' : 'does not count'} for GPA`, id);
+    }
     if (t.matches('[data-pick]')) { const i = Number(t.dataset.pick); if (t.checked) ui.review.picked.add(i); else ui.review.picked.delete(i); return undefined; }
     if (t.id === 'rvCode') { ui.review.moduleCode = t.value.trim().toUpperCase(); ui.review.warn = ''; rebuild(ui.review); return reload(); }
     if (t.matches('[data-f]')) {
@@ -503,6 +531,11 @@ function bind(root, ctx) {
       if (!m) return undefined;
       if (!/^[A-Z]{3}\s?\d{4}$/.test(code)) return toast('A module code is three letters and four digits, like IIC 1082.', 'error');
       ctx.setModuleCode(m.id, code.replace(/^([A-Z]{3})\s?(\d{4})$/, '$1 $2')); toast('Module code saved'); return reload();
+    }
+    if (act === 'import-tick-all') {
+      const list = tickable(ui.review), all = list.every((r) => ui.review.picked.has(r.index));
+      list.forEach((r) => (all ? ui.review.picked.delete(r.index) : ui.review.picked.add(r.index)));
+      return reload();
     }
     if (act === 'exam-add') {
       const y = Number(b.dataset.y), s = Number(b.dataset.s), name = val(`#exName-${y}-${s}`);

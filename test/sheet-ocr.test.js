@@ -118,3 +118,23 @@ test('index numbers with a lost or misread slash are repaired, header junk is dr
   const { rows } = rowsFromOcrCells([{ row: 0, id: 'I0', grade: 'C' }, { row: 1, id: 'ICTI25829', grade: 'C' }, { row: 2, id: 'ICT25/830', grade: 'B-' }]);
   assert.deepEqual(rows.map((r) => r.studentId), ['ICT/25/829', 'ICT/25/830']);
 });
+
+test('index numbers that disagree with the sheet order are taken from the sequence, other batches are kept', async () => {
+  const { alignToSequence } = await import('../public/unidesk/results-import.js');
+  const ids = ['ICT/24/839', 'ICT/25/801', 'ICT/25/802', 'ICT/25/603', 'ICT5804', 'ICT/25/805', 'ICT/25/806', 'ICT/25/807'];
+  const out = alignToSequence(ids.map((id, pos) => ({ id, pos, table: '1-0' })));
+  assert.deepEqual(out.map((c) => c.id), ['ICT/24/839', 'ICT/25/801', 'ICT/25/802', 'ICT/25/803', 'ICT/25/804', 'ICT/25/805', 'ICT/25/806', 'ICT/25/807']);
+});
+
+test('a + or - sign is read from the ink next to the letter', async () => {
+  const { signFromInk } = await import('../public/unidesk/sheet-ocr.js');
+  const make = (boxes) => {
+    const img = { width: 300, height: 100, data: new Uint8Array(30000).fill(255) };
+    for (const [x0, x1, y0, y1] of boxes) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) img.data[y * 300 + x] = 0;
+    return img;
+  };
+  const letter = [20, 99, 5, 90];
+  assert.equal(signFromInk(make([letter, [120, 154, 42, 57]]), 5, 90), '-');
+  assert.equal(signFromInk(make([letter, [120, 175, 20, 77]]), 5, 90), '+');
+  assert.equal(signFromInk(make([letter]), 5, 90), null);
+});

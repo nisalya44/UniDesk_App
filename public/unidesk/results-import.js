@@ -265,16 +265,46 @@ export function repairIdSequence(rows) {
   return { rows: out, repaired, gaps };
 }
 
+/**
+ * A sheet's index numbers run in order, so inside one table "number - row position" is the same for neighbouring rows.
+ * Rows that disagree with what most of their neighbours say (or cannot be read) get the number from the sequence.
+ */
+export function alignToSequence(cells) {
+  const out = cells.map((c) => ({ ...c }));
+  const tables = new Map();
+  out.forEach((c) => { if (c.table !== undefined) (tables.get(c.table) || tables.set(c.table, []).get(c.table)).push(c); });
+  const top = (list) => { const m = new Map(); list.forEach((v) => m.set(v, (m.get(v) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1])[0] || []; };
+  for (const rows of tables.values()) {
+    const read = rows.map((c) => parseId(c.id));
+    const [series, support] = top(read.filter(Boolean).map((r) => `${r.prefix}/${r.year}`));
+    if (!(support >= 4)) continue;
+    const offs = read.map((r, i) => (r && `${r.prefix}/${r.year}` === series ? r.num - rows[i].pos : null));
+    rows.forEach((c, i) => {
+      const near = offs.slice(Math.max(0, i - 6), i + 7).filter((v) => v !== null);
+      const [off, votes] = top(near);
+      if (!(votes >= 3) || !/\d\d/.test(c.id || '')) return;
+      if (offs[i] === off) { c.bySequence = true; return; }
+      // A clearly read index of another batch (ICT/24/839), or a real jump in the numbering, is left alone.
+      if (read[i] && `${read[i].prefix}/${read[i].year}` !== series && read[i].width === 3 && c === rows.find((x) => /\d{3}/.test(x.id || ''))) return;
+      if (offs[i] !== null && near.filter((v) => v === offs[i]).length >= 3) return;
+      const to = `${series}/${String(off + c.pos).padStart(3, '0')}`;
+      c.fixedFrom = c.id; c.id = to; c.bySequence = true;
+    });
+  }
+  return out;
+}
+
 /** Review rows from the cell reader: [{ id, grade, idConf, gradeConf }] in reading order. */
 export function rowsFromOcrCells(cells, { moduleCode = '', selfIndex = '' } = {}) {
   const selfKey = studentKey(selfIndex);
   // Low-resolution scans lose a "/" or read it as I, 1 or 7: "ICTI25829" -> "ICT/25/829".
   const fixId = (id) => String(id || '').replace(/^([A-Z]{3})[\/I17]?(2\d)[\/I17]?(\d{3})$/, '$1/$2/$3');
-  const rows = cells.map((c) => ({ ...c, id: fixId(c.id) })).filter((c) => !(/^.{0,3}$/.test(c.id || '') && !/\d\d/.test(c.id || '') && c.id)).filter((c) => /\d{3}/.test(c.id || '') || normalizeGrade(c.grade)).map((c, i) => {
+  const rows = alignToSequence(cells.map((c) => ({ ...c, id: fixId(c.id), grade: normalizeGrade(c.grade) ? c.grade : String(c.grade || '').replace(/^([A-EW][+-]?)\)$/, '$1') }))).filter((c) => !(/^.{0,3}$/.test(c.id || '') && !/\d\d/.test(c.id || '') && c.id)).filter((c) => /\d{3}/.test(c.id || '') || normalizeGrade(c.grade)).map((c, i) => {
     const flags = ['Read from a scanned image. Check against the original.'];
     const gradeOk = !!normalizeGrade(c.grade);
     if (!gradeOk) flags.push(`Could not read the grade ("${c.grade || ''}").`);
-    return { line: i + 1, sourceText: `${c.id || '?'}  ${c.grade || '?'}`, studentId: cleanStudentId(c.id), studentName: '', moduleCode, grade: gradeOk ? normalizeGrade(c.grade) : '', marks: '', ca: '', esa: '', confidence: Math.max(0.3, Math.min(0.9, (Math.min(c.idConf ?? 80, c.gradeConf ?? 80)) / 100)), flags };
+    if (c.fixedFrom !== undefined) flags.push(`Index number taken from the numbering sequence (scan read "${c.fixedFrom}").`);
+    return { line: i + 1, sourceText: `${c.id || '?'}  ${c.grade || '?'}`, studentId: cleanStudentId(c.id), studentName: '', moduleCode, grade: gradeOk ? normalizeGrade(c.grade) : '', marks: '', ca: '', esa: '', confidence: Math.max(0.3, Math.min(0.9, (c.bySequence ? c.gradeConf ?? 80 : Math.min(c.idConf ?? 80, c.gradeConf ?? 80)) / 100)), flags };
   });
   const rep = repairIdSequence(rows);
   rep.rows.forEach((r) => { r.isSelf = !!selfKey && studentKey(r.studentId) === selfKey; if (!parseId(r.studentId) && r.studentId) r.flags.push('Index number does not look like ICT/25/123. Check it.'); });
