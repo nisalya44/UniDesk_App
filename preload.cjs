@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('unideskBackground', Object.fromEntries(['status
   return reply.value;
 }])));
 
+contextBridge.exposeInMainWorld('unideskFiles', {
+  open: async (name, data) => {
+    const reply = await ipcRenderer.invoke('files:open', name, data);
+    if (reply.error) throw new Error(reply.error);
+    return reply.value;
+  },
+});
+
 contextBridge.exposeInMainWorld('unideskPlayer', {
   setAlwaysOnTop: on => ipcRenderer.invoke('player:on-top', on === true),
   onHidden: callback => {

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, shell, session, ipcMain, safeStorage } = req
 const { createDrive } = require('./cloud.cjs');
 const { createStartup } = require('./startup.cjs');
 const { createBackground } = require('./tray.cjs');
+const { createOpener } = require('./open-files.cjs');
 const { Tray, Menu, Notification, nativeImage } = require('electron');
 let mainWindow = null, background = null;
 const http = require('node:http');
@@ -85,6 +86,14 @@ else {
       try {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
         return { value: background[action](on) };
+      } catch (error) { return { error: error.message }; }
+    });
+    const opener = createOpener({ dir: path.join(app.getPath('temp'), 'UniDesk-open'), shell });
+    void opener.clean();
+    ipcMain.handle('files:open', async (event, name, data) => {
+      try {
+        if (new URL(event.senderFrame.url).origin !== ORIGIN) throw new Error('Request blocked.');
+        return { value: await opener.open(name, data) };
       } catch (error) { return { error: error.message }; }
     });
     ipcMain.handle('player:on-top', (event, on) => {
