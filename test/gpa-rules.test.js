@@ -1,7 +1,7 @@
 // Official handbook rules: grade table, SGPA/CGPA formula, pass criteria, class cut-offs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { POLICY, normalizeGrade, gradeInfo, creditsFromCode, parseModuleCode, suggestGradeForMarks, calculateSgpa, calculateCgpa, classForCgpa, roundValue, formatGpa, effectiveAttempt, componentStatus, moduleKey } from '../public/unidesk/gpa-rules.js';
+import { calculationSheet, POLICY, normalizeGrade, gradeInfo, creditsFromCode, parseModuleCode, suggestGradeForMarks, calculateSgpa, calculateCgpa, classForCgpa, roundValue, formatGpa, effectiveAttempt, componentStatus, moduleKey } from '../public/unidesk/gpa-rules.js';
 
 const mods = [
   { code: 'ISC 1013', name: 'Maths', },       // 3 credits (last digit)
@@ -39,7 +39,7 @@ test('SGPA = sum(Ci x GPi) / sum(Ci), worked example', () => {
   assert.equal(r.totalCredits, 9);
   assert.ok(Math.abs(r.totalWeightedPoints - 29.6) < 1e-9);
   assert.ok(Math.abs(r.sgpa - 29.6 / 9) < 1e-12);
-  assert.equal(r.display, '3.29');
+  assert.equal(r.display, '3.2889');
   assert.equal(r.status, 'final');
   assert.equal(r.completedModules, 4);
 });
@@ -137,10 +137,11 @@ test('CA pass mark is 40 (C-), ESA pass mark is 35 (D)', () => {
 });
 
 test('rounding: full precision kept, display rounded half-up, no float noise', () => {
-  assert.equal(roundValue(2.675), 2.68);
+  assert.equal(roundValue(2.675, 2), 2.68);
+  assert.equal(roundValue(3.81333333), 3.8133); // default display precision is 4 decimals (official sheet)
   assert.equal(roundValue(3.285, 2), 3.29);
   assert.equal(roundValue(3.289, 2, 'truncate'), 3.28);
-  assert.equal(formatGpa(3.0), '3.00');
+  assert.equal(formatGpa(3.0), '3.0000');
   assert.equal(formatGpa(null), '\u2014');
 });
 
@@ -158,5 +159,47 @@ test('same input always gives the same output', () => {
 });
 
 test('unspecified settings are marked as needing confirmation', () => {
-  for (const [k, v] of Object.entries(POLICY.unspecified)) assert.equal(v.confirmed, false, k);
+  for (const [k, v] of Object.entries(POLICY.unspecified)) assert.equal(v.confirmed, k === 'displayDecimals', k); // 4 decimals comes from the official sheet
+});
+
+// ---- the official semester-1 GPA calculation sheet for ICT/25/931 (supplied PDF): 64.60 / 17 = 3.8000
+const sem1 = [
+  { code: 'ISC 1013', name: 'Mathematics 01' }, { code: 'ISC 1033', name: 'Physics for Technology' }, { code: 'IIC 1053', name: 'Fundamentals of Programming' },
+  { code: 'IIC 1082', name: 'Computer Organization and Architecture' }, { code: 'ISC 1062', name: 'Communication Skills I' }, { code: 'ISC 1022', name: 'Statistics' },
+  { code: 'IIC 1042', name: 'Software Engineering' }, { code: 'ISC 1071', name: 'Ethical Conduct of Learners', gpa: false },
+];
+const sem1Grades = res({ 'ISC 1013': 'A', 'ISC 1033': 'A', 'IIC 1053': 'A+', 'IIC 1082': 'A', 'ISC 1062': 'A-', 'ISC 1022': 'B+', 'IIC 1042': 'B+', 'ISC 1071': 'A' });
+
+test('official sheet: semester 1 of ICT/25/931 is 64.60 / 17 = 3.8000', () => {
+  const r = calculateSgpa(sem1, sem1Grades);
+  assert.equal(r.totalCredits, 17);
+  assert.ok(Math.abs(r.totalWeightedPoints - 64.6) < 1e-9);
+  assert.equal(r.display, '3.8000');
+  assert.equal(r.status, 'final');
+});
+
+test('the same sheet without Communication Skills I gives the wrong 3.8133 (what the app showed before)', () => {
+  const r = calculateSgpa(sem1.filter((m) => m.code !== 'ISC 1062'), sem1Grades);
+  assert.equal(r.display, '3.8133');
+});
+
+test('calculationSheet lists NGPA modules and matches the printed totals', () => {
+  const sh = calculationSheet(calculateSgpa(sem1, sem1Grades));
+  assert.equal(sh.totalCredits, 17);
+  assert.equal(sh.totalQp.toFixed(2), '64.60');
+  assert.equal(formatGpa(sh.gpa), '3.8000');
+  const eth = sh.rows.find((r) => r.code === 'ISC 1071');
+  assert.equal(eth.creditsLabel, '1(NGPA)');
+  assert.equal(eth.qp, null);
+  assert.equal(sh.rows.find((r) => r.code === 'ISC 1062').qp.toFixed(2), '7.40');
+});
+
+test('the class reached right now is reported even while provisional', () => {
+  const sg = calculateSgpa(sem1, sem1Grades);
+  const cg = calculateCgpa([sg]);
+  assert.equal(cg.currentClass, 'First Class'); // 3.8000 >= 3.70
+  assert.equal(classForCgpa(3.6999), 'Second Class (Upper)');
+  assert.equal(classForCgpa(3.3), 'Second Class (Upper)');
+  assert.equal(classForCgpa(3.0), 'Second Class (Lower)');
+  assert.equal(classForCgpa(2.0), 'Pass');
 });

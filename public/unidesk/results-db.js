@@ -402,11 +402,13 @@ export function syncModules(db, classId, appModules, at) {
   let d = db;
   const unusable = [];
   for (const m of appModules) {
+    // Additional modules (e.g. the pre-university Intensive English / Maths) are not part of the degree GPA at all.
+    if (m.additional) continue;
     const code = String(m.code || '').trim();
     if (!moduleKey(code) || creditsFromCode(code) === null && !(Number(m.credits) > 0)) { unusable.push(m); continue; }
     const have = d.modules.find((x) => x.classId === classId && moduleKey(x.code) === moduleKey(code));
     if (have && have.name === m.name && have.year === m.year && have.semester === m.semester) continue;
-    const r = upsertModule(d, { classId, code, name: m.name, year: m.year, semester: m.semester, credits: have ? have.credits : m.credits, gpa: have ? have.gpa : true, exempt: have ? have.exempt : false }, at);
+    const r = upsertModule(d, { classId, code, name: m.name, year: m.year, semester: m.semester, credits: have ? have.credits : m.credits, gpa: have ? have.gpa : m.nonGpa ? false : true, exempt: have ? have.exempt : false }, at);
     if (r.ok) d = r.db;
   }
   return { db: d, unusable };
@@ -491,4 +493,25 @@ export function clearTab(db, classId, tab, scope = {}, at) {
   else if (tab === 'rules') { d.settings = emptyDb().settings; log(d, 'reset', 'settings', '', null, d.settings, '', at); }
   else return { ok: false, errors: [err('tab', 'Unknown tab.', 'invalid')] };
   return { ok: true, db: d };
+}
+
+
+/**
+ * Every student's CGPA and the class it reaches right now (First Class, Second Upper ...), for the Class list tab.
+ * One pass over the results, so a class of 200 students stays instant.
+ * `complete` is false while the student still lacks a result for a GPA module (then the class is only provisional).
+ */
+export function classStandings(db, classId) {
+  const options = rankingOptions(db);
+  const students = classStudents(db, classId);
+  const index = indexResults(db.results.filter((r) => r.classId === classId && !r.deleted));
+  const sems = semestersOf(db, classId).map((s) => classModules(db, classId, s.year, s.semester));
+  const out = {};
+  for (const s of students) {
+    const calcs = sems.map((mods) => calculateSgpa(mods, index[s.id] || {}, options));
+    const withResults = calcs.filter((c) => c.completedModules > 0);
+    const cg = calculateCgpa(withResults);
+    out[s.id] = { cgpa: cg.cgpa, credits: cg.credits, className: cg.currentClass, complete: withResults.length > 0 && withResults.every((c) => c.status === 'final') };
+  }
+  return out;
 }

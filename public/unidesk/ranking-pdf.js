@@ -204,7 +204,7 @@ export function semesterRankingPdf(calc, ranking, meta = {}, selfId = null, gene
 
 /** One module's ranking. */
 export function moduleRankingPdf(calc, moduleRanking, meta = {}, selfId = null, generatedAt) {
-  const rows = moduleRanking.rows.map((r) => ({ rank: r.tied ? `=${r.rank}` : String(r.rank), id: r.id, name: r.name, marks: r.marks === null ? '-' : String(r.marks), grade: r.grade, gp: r.gradePoint === null ? '-' : r.gradePoint.toFixed(1), _me: selfId !== null && r.id === selfId }));
+  const rows = moduleRanking.rows.map((r) => ({ rank: r.tied ? `=${r.rank}` : String(r.rank), id: r.id, name: r.name, marks: r.marks === null ? '-' : String(r.marks), grade: r.grade, gp: r.gradePoint === null ? '-' : r.gradePoint.toFixed(2), _me: selfId !== null && r.id === selfId }));
   const me = rows.find((r) => r._me);
   return buildPdf({
     title: `Module Ranking: ${moduleRanking.module.code}`, subtitle: moduleRanking.module.name, generatedAt, orientation: 'portrait',
@@ -220,7 +220,7 @@ export function studentReportPdf({ student, program, batch, semesters, cgpa }, g
     heading: `Year ${s.year}  -  Semester ${s.semester}   (SGPA ${formatGpa(s.calc.sgpa)}, ${s.calc.status === 'final' ? 'final' : s.calc.status === 'provisional' ? 'provisional' : 'no results'})`,
     note: s.calc.formula + (s.rank ? `   |   Class position: ${s.rank}` : ''),
     columns: [{ key: 'code', label: 'Code', weight: 1.1 }, { key: 'name', label: 'Module', weight: 3.4 }, { key: 'credits', label: 'Credits', weight: 0.8, align: 'right' }, { key: 'grade', label: 'Grade', weight: 0.8, align: 'center' }, { key: 'gp', label: 'Grade point', weight: 1, align: 'right' }, { key: 'w', label: 'Credits x GP', weight: 1.1, align: 'right' }, { key: 'status', label: 'Status', weight: 1.5 }],
-    rows: s.calc.lines.map((l) => ({ code: l.code, name: l.name, credits: l.credits ?? '-', grade: l.grade, gp: l.gradePoint === null ? '-' : l.gradePoint.toFixed(1), w: l.weightedPoints === null ? '-' : l.weightedPoints.toFixed(1), status: ({ graded: 'Counted', pending: 'Pending', incomplete: 'Absent / repeat', excluded: 'Excluded', 'non-gpa': 'Non-GPA', exempt: 'Exempt', 'no-credits': 'Credits missing', 'invalid-grade': 'Invalid grade' })[l.status] || l.status })),
+    rows: s.calc.lines.map((l) => ({ code: l.code, name: l.name, credits: l.credits ?? '-', grade: l.grade, gp: l.gradePoint === null ? '-' : l.gradePoint.toFixed(2), w: l.weightedPoints === null ? '-' : l.weightedPoints.toFixed(2), status: ({ graded: 'Counted', pending: 'Pending', incomplete: 'Absent / repeat', excluded: 'Excluded', 'non-gpa': 'Non-GPA', exempt: 'Exempt', 'no-credits': 'Credits missing', 'invalid-grade': 'Invalid grade' })[l.status] || l.status })),
   }));
   return buildPdf({
     title: 'Academic Report', subtitle: `${student.name}  -  ${student.id}`, generatedAt, orientation: 'portrait',

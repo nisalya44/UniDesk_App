@@ -11,7 +11,7 @@
  *
  * app.js calls: renderResultsPage(ctx) -> html string, then mountResultsPage(root, ctx).
  */
-import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks } from './gpa-rules.js';
+import { POLICY, formatGpa, normalizeGrade, suggestGradeForMarks, calculationSheet } from './gpa-rules.js';
 import { personalPosition } from './ranking-rules.js';
 import * as R from './results-db.js';
 import { parseCsv, rosterFromTable, resultsFromTable, readXlsx, buildReview, confirmedRows, detectModuleCode, resultsFromLinesOpen, rowsFromOcrCells } from './results-import.js';
@@ -19,7 +19,7 @@ import { ocrSheetPages, grayToCanvas } from './sheet-ocr.js';
 import { semesterRankingPdf, moduleRankingPdf, studentReportPdf, historyPdf } from './ranking-pdf.js';
 
 const KEY = 'unidesk.results.v1';
-const TABS = [['dashboard', 'Dashboard'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
+const TABS = [['dashboard', 'Dashboard'], ['calc', 'GPA calculation'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
 const READER = '[reader v5]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
 const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
@@ -55,6 +55,12 @@ const gradeOptions = (sel = '') => ['<option value="">Grade</option>', ...POLICY
 const pill = (text, tone = 'gray') => `<span class="status-pill ${tone}">${text}</span>`;
 const statusPill = (st) => (st === 'final' ? pill('Final', 'green') : st === 'provisional' ? pill('Provisional', 'orange') : pill('No results', 'gray'));
 const ordinal = (n) => { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
+
+/** "0.1000 below Second Class (Upper)"-style hint for the next class up (cut-offs from the handbook). */
+function nextClassHint(cgpa) {
+  const up = [...POLICY.classes].reverse().find((c) => c.minCGPA > cgpa);
+  return up ? `${formatGpa(up.minCGPA - cgpa)} below ${up.name}` : 'top class level';
+}
 
 function pickSemester(cid) {
   const sems = R.semestersOf(load(), cid);
@@ -154,16 +160,17 @@ function viewDashboard(ctx, cls) {
   const myRankText = pos && pos.ranked ? `${ordinal(pos.rank)} of ${pos.total}` : 'Pending';
   const hist = R.myHistory(d, cls.id, sem.year, sem.semester);
   const modRank = (code) => { const mr = calc.moduleRankings.find((m) => m.module.code === code); const row = mr && mr.rows.find((r) => r.id === me.id); return row ? `${ordinal(row.rank)} of ${mr.total}${mr.status === 'provisional' ? '*' : ''}` : '—'; };
-  const lines = sg.lines.map((l) => `<tr><td>${esc(l.code)}</td><td>${esc(l.name)}</td><td>${l.credits ?? '—'}</td><td><b>${l.grade || '—'}</b></td><td>${l.gradePoint === null ? '—' : l.gradePoint.toFixed(1)}</td><td>${l.weightedPoints === null ? '—' : l.weightedPoints.toFixed(1)}</td><td>${l.gpaEligible ? 'Yes' : 'No'}</td><td>${({ graded: pill('Counted', 'green'), pending: pill('Pending', 'orange'), incomplete: pill('Absent / repeat', 'orange'), excluded: pill('Excluded', 'gray'), 'non-gpa': pill('Non-GPA', 'gray'), exempt: pill('Exempt', 'gray'), 'no-credits': pill('Credits missing', 'red'), 'invalid-grade': pill('Invalid grade', 'red') })[l.status]}</td><td>${modRank(l.code)}</td></tr>`).join('');
+  const lines = sg.lines.map((l) => `<tr><td>${esc(l.code)}</td><td>${esc(l.name)}</td><td>${l.credits ?? '—'}</td><td><b>${l.grade || '—'}</b></td><td>${l.gradePoint === null ? '—' : l.gradePoint.toFixed(2)}</td><td>${l.weightedPoints === null ? '—' : l.weightedPoints.toFixed(2)}</td><td>${l.gpaEligible ? 'Yes' : 'No'}</td><td>${({ graded: pill('Counted', 'green'), pending: pill('Pending', 'orange'), incomplete: pill('Absent / repeat', 'orange'), excluded: pill('Excluded', 'gray'), 'non-gpa': pill('Non-GPA', 'gray'), exempt: pill('Exempt', 'gray'), 'no-credits': pill('Credits missing', 'red'), 'invalid-grade': pill('Invalid grade', 'red') })[l.status]}</td><td>${modRank(l.code)}</td></tr>`).join('');
   const neighbours = pos && pos.ranked ? `<div class="stack-list">${[...pos.above.map((r) => ['above', r]), ['me', pos.row], ...pos.below.map((r) => ['below', r])].map(([k, r]) => `<div class="list-row" style="${k === 'me' ? 'background:rgba(240,170,40,.16);border-radius:8px;padding:8px' : ''}"><div class="list-main"><strong>${r.rank}${r.tied ? ' (tied)' : ''} · ${esc(r.name)} ${k === 'me' ? '<span class="tag">YOU</span>' : ''}</strong><small>${esc(r.id)}</small></div><div class="list-trailing">${formatGpa(r.rankingGpa)}</div></div>`).join('')}</div><p class="form-help">${pos.gapToNext !== null ? `${formatGpa(pos.gapToNext)} GPA behind the next position.` : 'You are at the top of the table.'}${pos.leadOverNext !== null ? ` ${formatGpa(pos.leadOverNext)} ahead of the next student below.` : ''}</p>` : '<div class="empty-state"><p>Your position appears once you have a result.</p></div>';
   const moveNote = pos && pos.row && pos.row.movement ? `${pos.row.movement > 0 ? '▲ up' : '▼ down'} ${Math.abs(pos.row.movement)} since the previous update` : 'No earlier update to compare with';
   return `
   <div class="filter-row"><select class="select-small" data-sem>${sems}</select> ${statusPill(calc.ranking.status)}<span class="form-help">${esc(calc.ranking.basis)}</span></div>
-  <div class="metrics-grid">
+  <div class="metrics-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
     <div class="metric-card"><div class="metric-top">SEMESTER GPA</div><div class="metric-value">${sg.sgpa === null ? '—' : formatGpa(sg.sgpa)}</div><div class="metric-foot">${sg.status === 'final' ? 'Final' : sg.status === 'provisional' ? 'Provisional: results missing' : 'No results yet'}</div></div>
     <div class="metric-card"><div class="metric-top">CLASS RANK</div><div class="metric-value">${myRankText}</div><div class="metric-foot">${esc(moveNote)}${pos && pos.tied ? ' · tied' : ''}</div></div>
     <div class="metric-card"><div class="metric-top">MODULES</div><div class="metric-value">${sg.completedModules}<small style="font-size:14px"> done</small></div><div class="metric-foot">${sg.pendingModules} pending · ${sg.totalCredits} credits counted</div></div>
     <div class="metric-card"><div class="metric-top">CGPA</div><div class="metric-value">${cg && cg.cgpa !== null ? formatGpa(cg.cgpa) : '—'}</div><div class="metric-foot">${cg ? (cg.status === 'final' ? `Final · ${cg.degreeClass || ''}` : cg.status === 'provisional' ? `Provisional · ${cg.semestersWithResults}/${cg.semestersTotal} semesters` : 'No results yet') : ''}</div></div>
+    <div class="metric-card"><div class="metric-top">MY CLASS</div><div class="metric-value" style="font-size:${cg && cg.currentClass && cg.currentClass.length > 14 ? 22 : 30}px">${cg && cg.currentClass ? esc(cg.currentClass) : '—'}</div><div class="metric-foot">${cg && cg.currentClass ? (cg.status === 'final' ? 'Awarded class' : 'Class at the current CGPA (provisional)') : 'Appears with your first result'}${cg && cg.cgpa !== null ? ` · ${nextClassHint(cg.cgpa)}` : ''}</div></div>
   </div>
   <div class="dashboard-grid">
     <section class="panel"><div class="panel-head"><div><div class="panel-title">Module results</div><div class="panel-subtitle">${esc(sg.formula)}</div></div></div>
@@ -172,9 +179,34 @@ function viewDashboard(ctx, cls) {
     <section class="panel"><div class="panel-head"><div class="panel-title">My position</div></div>${neighbours}</section>
   </div>
   <div class="two-panels">
-    <section class="panel"><div class="panel-head"><div class="panel-title">GPA progression</div></div>${lineChart(hist.map((h, i) => ({ value: h.gpa, label: h.trigger || `Update ${i + 1}`, short: `#${i + 1}` })), { min: 0, max: 4, fmt: (v) => v.toFixed(2) })}</section>
+    <section class="panel"><div class="panel-head"><div class="panel-title">GPA progression</div></div>${lineChart(hist.map((h, i) => ({ value: h.gpa, label: h.trigger || `Update ${i + 1}`, short: `#${i + 1}` })), { min: 0, max: 4, fmt: (v) => v.toFixed(4) })}</section>
     <section class="panel"><div class="panel-head"><div class="panel-title">Class rank movement</div><div class="panel-subtitle">Higher on the chart = better position</div></div>${lineChart(hist.map((h, i) => ({ value: h.rank, label: h.trigger || `Update ${i + 1}`, short: `#${i + 1}` })), { invert: true, fmt: (v) => Math.round(v) })}</section>
   </div>`;
+}
+
+/** GPA calculation sheet: the same layout as the official "GPA calculation" result sheet, for every semester. */
+function viewCalc(ctx, cls) {
+  const { esc } = ctx;
+  const d = load(), me = selfOf(cls.id);
+  if (!me) return '<div class="panel"><div class="empty-state"><strong>Enter your index number</strong><p>Type it in the box at the top and press Save. Your GPA calculation appears as soon as a result sheet that contains it has been added in the Exams tab.</p></div></div>';
+  const sems = R.semestersOf(d, cls.id);
+  if (!sems.length) return '<div class="panel"><div class="empty-state"><p>No modules with a code yet.</p></div></div>';
+  const cg = R.computeCgpa(d, cls.id, me.id);
+  const tables = sems.map((s) => {
+    const calc = R.computeSemester(d, cls.id, s.year, s.semester);
+    const sh = calculationSheet(calc.mySgpa);
+    const body = sh.rows.map((r) => `<tr><td>${esc(r.name)} <span class="form-help">${esc(r.code)}</span></td><td>${esc(r.creditsLabel)}</td><td><b>${esc(r.grade || '—')}</b></td><td>${r.gp === null ? '' : r.gp.toFixed(2)}</td><td>${r.qp === null ? (r.status === 'pending' ? '<span class="form-help">pending</span>' : '') : r.qp.toFixed(2)}</td></tr>`).join('');
+    const eq = sh.totalCredits ? `GPA = ${sh.totalQp.toFixed(2)} ÷ ${sh.totalCredits} = <b>${formatGpa(sh.gpa)}</b>` : 'GPA needs at least one graded GPA module.';
+    return `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">Semester ${s.semester} (Year ${String(s.year).padStart(2, '0')})</div><div class="panel-subtitle">${statusPill(sh.status)} ${sh.pending ? `${sh.pending} module${sh.pending === 1 ? '' : 's'} still without a result` : ''}</div></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Module name</th><th>Credits</th><th>Grade</th><th>GP</th><th>Final QP</th></tr></thead><tbody>${body}
+      <tr style="font-weight:700"><td>Total</td><td>${sh.totalCredits}</td><td></td><td></td><td>${sh.totalQp.toFixed(2)}</td></tr>
+      <tr style="font-weight:800"><td>GPA</td><td></td><td></td><td></td><td>${formatGpa(sh.gpa)}</td></tr></tbody></table></div>
+      <p class="form-help">${eq}. Credits come from the module code's last digit; (NGPA) modules are listed but not counted. Total credits = GPA modules that have a grade.</p></section>`;
+  }).join('');
+  const cgLine = cg.cgpa === null ? '' : `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">CGPA and class</div><div class="panel-subtitle">${cg.status === 'final' ? 'Final' : 'Provisional'} · ${cg.credits} credits counted over ${cg.semestersWithResults} of ${cg.semestersTotal} semesters</div></div></div>
+      <p style="font-size:18px;margin:6px 0"><b>CGPA ${formatGpa(cg.cgpa)}</b> · ${esc(cg.currentClass || '—')}${cg.status === 'final' ? '' : ' <span class="form-help">(class at the current CGPA; it can change when more results arrive)</span>'}</p>
+      <p class="form-help">Class cut-offs (handbook): First Class 3.70 · Second Class (Upper) 3.30 · Second Class (Lower) 3.00 · Pass 2.00. ${nextClassHint(cg.cgpa)}.</p></section>`;
+  return `<p class="form-help">${esc(me.id)}${me.name && me.name !== me.id ? ' · ' + esc(me.name) : ''} · calculated with the handbook rule SGPA = Σ(Ci × GPi) ÷ ΣCi, shown to 4 decimals like the official sheet.</p>${tables}${cgLine}`;
 }
 
 function viewRankings(ctx, cls) {
@@ -191,7 +223,7 @@ function viewRankings(ctx, cls) {
   const rowStyle = (id) => (me && id === me.id ? 'style="background:rgba(240,170,40,.18);font-weight:700"' : '');
   const youTag = (id) => (me && id === me.id ? ' <span class="tag">YOU</span>' : '');
   const semRows = ranking.rows.map((r) => `<tr ${rowStyle(r.id)}><td>${r.ranked ? (r.tied ? '=' : '') + r.rank : '—'}</td><td>${esc(r.id)}</td><td>${esc(r.name)}${youTag(r.id)}</td><td>${formatGpa(r.sgpa)}</td><td>${r.ranked ? formatGpa(r.rankingGpa) : '—'}</td><td>${r.completedModules}/${r.completedModules + r.pendingModules}</td><td>${r.credits || 0}</td><td>${r.status === 'final' ? pill('Final', 'green') : r.ranked ? pill('Provisional', 'orange') : pill('Pending', 'gray')}</td><td>${mv(r.movement)}</td></tr>`).join('');
-  const modRows = mod ? mod.rows.map((r) => `<tr ${rowStyle(r.id)}><td>${r.tied ? '=' : ''}${r.rank}</td><td>${esc(r.id)}</td><td>${esc(r.name)}${youTag(r.id)}</td><td>${r.marks ?? '—'}</td><td>${r.grade}</td><td>${r.gradePoint.toFixed(1)}</td></tr>`).join('') : '';
+  const modRows = mod ? mod.rows.map((r) => `<tr ${rowStyle(r.id)}><td>${r.tied ? '=' : ''}${r.rank}</td><td>${esc(r.id)}</td><td>${esc(r.name)}${youTag(r.id)}</td><td>${r.marks ?? '—'}</td><td>${r.grade}</td><td>${r.gradePoint.toFixed(2)}</td></tr>`).join('') : '';
   const myMod = mod && me ? mod.rows.find((r) => r.id === me.id) : null;
   return `
   <div class="filter-row"><select class="select-small" data-sem>${semOptions}</select> ${statusPill(ranking.status)} <button class="button button-primary" data-act="pdf-sem">Export class ranking PDF</button><button class="button button-secondary" data-act="print-sem">Print</button></div>
@@ -296,7 +328,7 @@ function reviewPanel(ctx, cls) {
 }
 
 function viewExams(ctx, cls) {
-  const { esc } = ctx, d = load(), mods = ctx.modules();
+  const { esc } = ctx, d = load(), mods = ctx.modules().filter((m) => !m.additional); // additional (pre-university) modules have no result sheets
   const none = !mods.length ? '<div class="panel"><div class="empty-state"><strong>No modules yet</strong><p>Add your modules in the academic years on the left menu, then come back here.</p></div></div>' : '';
   const years = YEARS.map((label, i) => {
     const y = i + 1, ym = mods.filter((m) => m.year === y);
@@ -323,6 +355,7 @@ export function renderModuleExam(ctx, m) {
   if (!cls) return '';
   const exams = R.examsFor(d, cls.id, m.year, m.semester);
   const mm = ctx.modules().find((x) => x.id === m.id) || m;
+  if (mm.additional) return `<div class="panel"><div class="panel-title">Additional module</div><p class="form-help">${ctx.esc(m.name)} is an additional (pre-university) module. It is not part of the degree GPA, so it has no module code, result sheet or ranking.</p></div>`;
   return `${ui.review && ui.review.moduleId === m.id ? reviewPanel(ctx, cls) : ''}
   <div class="panel"><div class="panel-head"><div><div class="panel-title">Exam results · ${ctx.esc(m.name)}</div><div class="panel-subtitle">Year ${m.year} · Semester ${m.semester}. Result sheets added here also show in Results &amp; Rankings → Exams.</div></div></div>
   ${selfBar(ctx, d)}
@@ -339,14 +372,16 @@ function selfBar(ctx, d) {
 function viewClass(ctx, cls) {
   const { esc } = ctx;
   const d = load(), students = R.classStudents(d, cls.id), me = selfOf(cls.id);
-  const stuRows = students.map((s) => `<tr ${me && s.id === me.id ? 'style="background:rgba(240,170,40,.16)"' : ''}><td>${esc(s.id)}</td><td>${esc(s.name)} ${me && s.id === me.id ? '<span class="tag">YOU</span>' : ''}</td><td class="row-actions"><button data-act="me" data-id="${esc(s.id)}" title="This is me">⭐</button><button data-act="stu-edit" data-id="${esc(s.id)}" title="Edit">✎</button><button data-act="stu-del" data-id="${esc(s.id)}" title="Remove (results are kept)">🗑</button></td></tr>`).join('');
-  return `<p class="form-help">${esc(cls.program)}${cls.batch ? ' · ' + esc(cls.batch) : ''}. Students are added automatically from the result sheets you add (by index number). You can also add, fix or import them here. Module codes and credits come from your modules in the academic years menu.</p>
+  const st = R.classStandings(d, cls.id);
+  const classCell = (id) => { const x = st[id]; if (!x || x.cgpa === null) return '<td>—</td><td>—</td>'; return `<td><b>${formatGpa(x.cgpa)}</b></td><td>${esc(x.className || '—')}${x.complete ? '' : ' <span class="form-help">(provisional)</span>'}</td>`; };
+  const stuRows = students.map((s) => `<tr ${me && s.id === me.id ? 'style="background:rgba(240,170,40,.16)"' : ''}><td>${esc(s.id)}</td><td>${esc(s.name)} ${me && s.id === me.id ? '<span class="tag">YOU</span>' : ''}</td>${classCell(s.id)}<td class="row-actions"><button data-act="me" data-id="${esc(s.id)}" title="This is me">⭐</button><button data-act="stu-edit" data-id="${esc(s.id)}" title="Edit">✎</button><button data-act="stu-del" data-id="${esc(s.id)}" title="Remove (results are kept)">🗑</button></td></tr>`).join('');
+  return `<p class="form-help">${esc(cls.program)}${cls.batch ? ' · ' + esc(cls.batch) : ''}. Students are added automatically from the result sheets you add (by index number). <b>Class now</b> is the class each student's current CGPA reaches (First ≥ 3.70, Second Upper ≥ 3.30, Second Lower ≥ 3.00, Pass ≥ 2.00); it stays provisional until all their module results are in. You can also add, fix or import them here. Module codes and credits come from your modules in the academic years menu.</p>
   <section class="panel"><div class="panel-head"><div class="panel-title">Class list · ${students.length} students</div></div>
     <div class="form-grid"><div class="form-field"><label>Index number</label><input id="sId"></div><div class="form-field"><label>Name (optional on sheets, shown if known)</label><input id="sName"></div></div>
     <div class="filter-row" style="margin-top:10px"><button class="button button-primary" data-act="stu-add">${ui.editStu ? 'Save student' : 'Add student'}</button>${ui.editStu ? '<button class="button button-quiet" data-act="stu-cancel">Cancel</button>' : ''}</div>
     <div class="form-field" style="margin-top:12px"><label>Optional: import a class list (CSV or Excel with "Student ID" and "Name" columns)</label><input id="rosterFile" type="file" accept=".csv,.txt,.xlsx"></div>
     ${ui.rosterPreview ? `<div class="panel" style="margin-top:10px"><b>${ui.rosterPreview.rows.length} students found</b>${ui.rosterPreview.problems.length ? `<ul>${ui.rosterPreview.problems.slice(0, 8).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}<div class="filter-row"><button class="button button-primary" data-act="roster-save">Import these students</button><button class="button button-quiet" data-act="roster-cancel">Cancel</button></div><p class="form-help">Existing IDs are skipped, never overwritten.</p></div>` : ''}
-    <div class="table-wrap" style="margin-top:12px;max-height:420px"><table class="data-table"><thead><tr><th>Index number</th><th>Name</th><th></th></tr></thead><tbody>${stuRows || '<tr><td colspan="3">No students yet. Add a result sheet in the Exams tab.</td></tr>'}</tbody></table></div></section>`;
+    <div class="table-wrap" style="margin-top:12px;max-height:420px"><table class="data-table"><thead><tr><th>Index number</th><th>Name</th><th>CGPA now</th><th>Class now</th><th></th></tr></thead><tbody>${stuRows || '<tr><td colspan="5">No students yet. Add a result sheet in the Exams tab.</td></tr>'}</tbody></table></div></section>`;
 }
 
 function viewHistory(ctx, cls) {
@@ -366,7 +401,7 @@ function viewRules(ctx) {
   const audit = [...d.audit].reverse().slice(0, 40).map((a) => `<tr><td>${esc(a.at.slice(0, 16).replace('T', ' '))}</td><td>${esc(a.action)}</td><td>${esc(a.entity)}</td><td>${esc(String(a.entityId))}</td><td class="form-help">${esc(a.note || '')}</td></tr>`).join('');
   return `<div class="two-panels">
   <section class="panel"><div class="panel-title">Official grading rules (handbook)</div>
-    <div class="table-wrap" style="margin-top:10px"><table class="data-table"><thead><tr><th>Grade</th><th>Grade point</th><th>Marks guideline</th><th>Description</th></tr></thead><tbody>${POLICY.grades.map((g, i) => `<tr><td><b>${g.grade}</b></td><td>${g.point.toFixed(1)}</td><td>${g.min}${i === 0 ? ' and above' : i === POLICY.grades.length - 1 ? ' to 34' : '+'}</td><td>${g.description}</td></tr>`).join('')}</tbody></table></div>
+    <div class="table-wrap" style="margin-top:10px"><table class="data-table"><thead><tr><th>Grade</th><th>Grade point</th><th>Marks guideline</th><th>Description</th></tr></thead><tbody>${POLICY.grades.map((g, i) => `<tr><td><b>${g.grade}</b></td><td>${g.point.toFixed(2)}</td><td>${g.min}${i === 0 ? ' and above' : i === POLICY.grades.length - 1 ? ' to 34' : '+'}</td><td>${g.description}</td></tr>`).join('')}</tbody></table></div>
     <p class="form-help">SGPA = Σ(Ci × GPi) / ΣCi over registered GPA modules. N (concession) and W (withdrawn) are excluded; E (CA &amp; ESA / CA / ESA) count as 0.0. Pass marks: CA ≥ ${POLICY.passMarks.CA} (grade C-), ESA ≥ ${POLICY.passMarks.ESA} (grade D). Marks ranges are examiner guidelines only; the awarded grade is always what you enter.</p>
     <p class="form-help">Semester completed successfully only with SGPA ≥ 2.00, no E grade, and at most three grades at C- or D. Classes (CGPA): First ≥ 3.70, Second Upper ≥ 3.30, Second Lower ≥ 3.00, Pass ≥ 2.00.</p></section>
   <section class="panel"><div class="panel-title">Not defined in the handbook pages</div><p class="form-help">These were not in the pages you supplied, so they are configurable and marked as needing your confirmation.</p>
@@ -374,7 +409,7 @@ function viewRules(ctx) {
       <div class="form-field"><label>Ties in a ranking ${pill('unconfirmed', 'orange')}</label><select data-set="tieRule">${['competition', 'dense'].map((v) => `<option value="${v}" ${d.settings.tieRule === v ? 'selected' : ''}>${v === 'competition' ? 'Equal rank, next rank skipped (1, 2, 2, 4)' : 'Equal rank, no skipping (1, 2, 2, 3)'}</option>`).join('')}</select></div>
       <div class="form-field"><label>Repeated module: which attempt counts ${pill('unconfirmed', 'orange')}</label><select data-set="repeatAttemptRule"><option value="latest" ${d.settings.repeatAttemptRule === 'latest' ? 'selected' : ''}>Latest attempt</option><option value="best" ${d.settings.repeatAttemptRule === 'best' ? 'selected' : ''}>Best attempt</option></select></div>
       <div class="form-field"><label>Repeat attempt grade cap ${pill('unconfirmed', 'orange')}</label><select data-set="repeatGradeCap"><option value="" ${!d.settings.repeatGradeCap ? 'selected' : ''}>No cap (use the awarded grade)</option><option value="C" ${d.settings.repeatGradeCap === 'C' ? 'selected' : ''}>Cap at C</option></select></div>
-      <div class="form-field"><label>Displayed decimals</label><input disabled value="${u.displayDecimals.value} (full precision kept; rounding half-up for display)"></div></div></section></div>
+      <div class="form-field"><label>Displayed decimals</label><input disabled value="${u.displayDecimals.value} decimals, as printed on the official GPA sheet (full precision kept; rounding half-up for display)"></div></div></section></div>
   <section class="panel" style="margin-top:14px"><div class="panel-title">Backup &amp; restore</div><p class="form-help">This data is kept separate from the normal UniDesk backup and from cloud sync. Keep backups private; they contain classmates' names, IDs and results. Do not put them in Git.</p>
     <div class="filter-row"><button class="button button-secondary" data-act="backup">Download results backup</button><label class="button button-quiet" style="cursor:pointer">Restore from backup<input id="restoreFile" type="file" accept=".json" hidden></label></div></section>
   <section class="panel" style="margin-top:14px"><div class="panel-title">Audit log (latest 40)</div><div class="table-wrap" style="margin-top:8px;max-height:320px"><table class="data-table"><thead><tr><th>When</th><th>Action</th><th>Type</th><th>Item</th><th>Note</th></tr></thead><tbody>${audit || '<tr><td colspan="5">Nothing yet.</td></tr>'}</tbody></table></div></section>`;
@@ -403,7 +438,7 @@ export function renderResultsPage(ctx) {
   load(); prepare(ctx);
   const cls = clsOf(), d = load();
   if (ui.tab === 'add' || ui.tab === 'import') ui.tab = 'exams';
-  const view = { dashboard: viewDashboard, rankings: viewRankings, exams: viewExams, class: viewClass, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab];
+  const view = { dashboard: viewDashboard, calc: viewCalc, rankings: viewRankings, exams: viewExams, class: viewClass, history: viewHistory, rules: (c) => viewRules(c) }[ui.tab];
   const clear = CLEAR[ui.tab] ? `<div class="filter-row" style="margin-top:18px"><button class="button button-danger" data-act="clear-tab" data-name="${ui.tab}">${CLEAR[ui.tab][0]}</button></div>` : '';
   const tabs = `<div class="tabs">${TABS.map(([k, l]) => `<button class="tab-btn ${ui.tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   return `${ctx.renderHeading('ACADEMICS', 'Results &amp; Rankings', 'Official GPA, module ranks and your class position, recalculated automatically.', '')}${selfBar(ctx, d)}${tabs}<div id="resultsBody">${view(ctx, cls)}${clear}</div>`;
@@ -648,4 +683,4 @@ function bind(root, ctx) {
   };
 }
 
-export const _test = { KEY };
+export const _test = { KEY, setTab: (t) => { ui.tab = t; } };

@@ -62,8 +62,10 @@ export const POLICY = Object.freeze({
   moduleCode: Object.freeze({ pattern: '^([A-Za-z]{3})\\s*(\\d)(\\d{2})(\\d)$', creditsFromLastDigit: true }),
   // Settings the handbook pages do not specify. Shown in the UI as "needs confirmation".
   unspecified: Object.freeze({
-    // Pages give no rounding rule. Full precision is kept for every calculation; only DISPLAY is rounded.
-    displayDecimals: { value: 2, confirmed: false },
+    // Full precision is kept for every calculation; only DISPLAY is rounded.
+    // The official "GPA calculation" result sheet prints the GPA to 4 decimals (3.8000), so 4 is the display precision.
+    // (This one is taken from the supplied sheet, so it is confirmed. Rounding mode is still not stated.)
+    displayDecimals: { value: 4, confirmed: true },
     roundingMode: { value: 'half-up', confirmed: false },
     // Rule 5/7 talk about repeat attempts being improved "to a Grade C" but never say that the
     // grade is capped. null = no cap (use the grade the university awarded).
@@ -265,7 +267,7 @@ export function calculateSgpa(modules, results = {}, options = {}, policy = POLI
     excludedModules: excluded.length,
     status: sgpa === null ? 'no-results' : complete ? 'final' : 'provisional',
     lines,
-    formula: totalCredits ? `SGPA = Σ(Ci × GPi) / ΣCi = ${totalPoints} / ${totalCredits}` : 'SGPA needs at least one graded GPA module.',
+    formula: totalCredits ? `SGPA = Σ(Ci × GPi) / ΣCi = ${totalPoints.toFixed(2)} / ${totalCredits}` : 'SGPA needs at least one graded GPA module.',
     outcome: semesterOutcome(lines, sgpa, complete, policy),
   };
 }
@@ -294,7 +296,8 @@ export function calculateCgpa(semesterCalcs) {
   const value = weightedAverage(lines);
   const credits = lines.filter((l) => l.status === 'graded').reduce((s, l) => s + l.credits, 0);
   const allFinal = (semesterCalcs || []).length > 0 && semesterCalcs.every((s) => s.status === 'final');
-  return { cgpa: value, display: formatGpa(value), credits, status: value === null ? 'no-results' : allFinal ? 'final' : 'provisional', degreeClass: allFinal ? classForCgpa(value) : null };
+  // degreeClass = the class AWARDED (only when every semester is final). currentClass = the class the CGPA reaches right now.
+  return { cgpa: value, display: formatGpa(value), credits, status: value === null ? 'no-results' : allFinal ? 'final' : 'provisional', degreeClass: allFinal ? classForCgpa(value) : null, currentClass: classForCgpa(value) };
 }
 
 /** Class for a CGPA (First, Second Upper, ...). Compared at full precision. */
@@ -302,4 +305,24 @@ export function classForCgpa(cgpa, policy = POLICY) {
   if (cgpa === null || cgpa === undefined || !Number.isFinite(cgpa)) return null;
   const hit = policy.classes.find((c) => cgpa >= c.minCGPA);
   return hit ? hit.name : 'Below pass level';
+}
+
+/**
+ * The "GPA calculation" sheet for one semester, laid out like the official result sheet:
+ * Module | Credits | Grade | GP | Final QP, then Total (GPA credits, total QP) and GPA.
+ * Non-GPA modules are listed as "1 (NGPA)" and add nothing to the totals. Modules without a result are shown as pending.
+ */
+export function calculationSheet(sgpaCalc) {
+  const lines = (sgpaCalc && sgpaCalc.lines) || [];
+  const rows = lines.map((l) => ({
+    code: l.code, name: l.name,
+    credits: l.credits,
+    creditsLabel: l.credits === null || l.credits === undefined ? '' : l.status === 'non-gpa' || l.status === 'exempt' || l.gpaEligible === false ? `${l.credits}(NGPA)` : String(l.credits),
+    grade: l.grade || '', gp: l.gradePoint, qp: l.weightedPoints, status: l.status,
+    counted: l.status === 'graded',
+  }));
+  const counted = rows.filter((r) => r.counted);
+  const totalCredits = counted.reduce((s, r) => s + r.credits, 0);
+  const totalQp = counted.reduce((s, r) => s + r.qp, 0);
+  return { rows, totalCredits, totalQp, gpa: totalCredits ? totalQp / totalCredits : null, status: sgpaCalc ? sgpaCalc.status : 'no-results', pending: rows.filter((r) => r.status === 'pending' || r.status === 'incomplete').length };
 }
