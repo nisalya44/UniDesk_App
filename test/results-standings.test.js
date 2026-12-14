@@ -39,3 +39,14 @@ test('classStandings gives CGPA and class per student, none for students without
   assert.equal(st['ICT/25/200'].cgpa, null);
   assert.equal(st['ICT/25/200'].className, null);
 });
+
+test('studentSemester gives any classmate the same breakdown as the official sheet rules', () => {
+  const { d, cid } = build();
+  const a = R.studentSemester(d, cid, 'ict/25/931', 1, 1); // id matching ignores case and punctuation
+  assert.equal(a.student.id, 'ICT/25/931');
+  assert.ok(Math.abs(a.calc.sgpa - 3.88) < 1e-9); // (3*4.0 + 2*3.7) / 5
+  assert.equal(a.calc.lines.find((l) => l.code === 'ISC 1071').status, 'non-gpa');
+  const b = R.studentSemester(d, cid, 'ICT/25/100', 1, 1);
+  assert.ok(Math.abs(b.calc.sgpa - 2) < 1e-9);
+  assert.equal(R.studentSemester(d, cid, 'ICT/25/999', 1, 1), null);
+});

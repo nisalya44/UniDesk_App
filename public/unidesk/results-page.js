@@ -22,7 +22,7 @@ const KEY = 'unidesk.results.v1';
 const TABS = [['dashboard', 'Dashboard'], ['calc', 'GPA calculation'], ['rankings', 'Rankings'], ['exams', 'Exams'], ['history', 'History'], ['class', 'Class list'], ['rules', 'Rules & backup']];
 const READER = '[reader v5]';
 const YEARS = ['First Year', 'Second Year', 'Third Year', 'Fourth Year'];
-const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null };
+const ui = { editStu: null, editMod: null, tab: 'dashboard', year: null, sem: null, modCode: null, review: null, editId: null, rosterPreview: null, problems: null, calcStudent: null };
 let db = null;
 
 // ------------------------------------------------------------ storage (own key, own IndexedDB for original documents)
@@ -188,17 +188,23 @@ function viewDashboard(ctx, cls) {
 /** GPA calculation sheet: the same layout as the official "GPA calculation" result sheet, for every semester. */
 function viewCalc(ctx, cls) {
   const { esc } = ctx;
-  const d = load(), me = selfOf(cls.id);
-  if (!me) return '<div class="panel"><div class="empty-state"><strong>Enter your index number</strong><p>Type it in the box at the top and press Save. Your GPA calculation appears as soon as a result sheet that contains it has been added in the Exams tab.</p></div></div>';
+  const d = load(), mine = selfOf(cls.id), roster = [...R.classStudents(d, cls.id)].sort((a, b) => a.id.localeCompare(b.id));
+  const me = roster.find((x) => ui.calcStudent && R.studentKey(x.id) === R.studentKey(ui.calcStudent)) || mine || roster[0] || null;
+  if (!me) return '<div class="panel"><div class="empty-state"><strong>No students yet</strong><p>Add a result sheet in the Exams tab (students are added from the sheets) or add students in the Class list tab. Then pick a student here.</p></div></div>';
   const sems = R.semestersOf(d, cls.id);
   if (!sems.length) return '<div class="panel"><div class="empty-state"><p>No modules with a code yet.</p></div></div>';
+  const isMine = !!mine && R.studentKey(mine.id) === R.studentKey(me.id);
+  const picker = `<div class="filter-row"><label class="form-help" for="calcStudent"><b>Student</b></label><select class="select-small" id="calcStudent" data-calc-student style="min-width:280px;max-width:100%">${roster.map((x) => `<option value="${esc(x.id)}" ${x.id === me.id ? 'selected' : ''}>${esc(x.id)}${x.name && x.name !== x.id ? ' · ' + esc(x.name) : ''}${mine && x.id === mine.id ? ' (me)' : ''}</option>`).join('')}</select>${isMine ? '' : mine ? '<button class="button button-quiet" data-act="calc-me">Back to me</button>' : ''}<span class="form-help">${roster.length} students. The breakdown uses the same rules for everybody.</span></div>`;
   const cg = R.computeCgpa(d, cls.id, me.id);
   const tables = sems.map((s) => {
     const calc = R.computeSemester(d, cls.id, s.year, s.semester);
-    const sh = calculationSheet(calc.mySgpa);
+    const sheetCalc = R.studentSemester(d, cls.id, me.id, s.year, s.semester).calc;
+    const sh = calculationSheet(sheetCalc);
+    const pos = personalPosition(R.rankingWithMovement(d, calc), me.id);
+    const rankNote = pos && pos.ranked ? ` · class rank ${ordinal(pos.rank)} of ${pos.total}${pos.tied ? ' (tied)' : ''}${calc.ranking.status === 'final' ? '' : ' (provisional)'}` : '';
     const body = sh.rows.map((r) => `<tr><td>${esc(r.name)} <span class="form-help">${esc(r.code)}</span></td><td>${esc(r.creditsLabel)}</td><td><b>${esc(r.grade || '—')}</b></td><td>${r.gp === null ? '' : r.gp.toFixed(2)}</td><td>${r.qp === null ? (r.status === 'pending' ? '<span class="form-help">pending</span>' : '') : r.qp.toFixed(2)}</td></tr>`).join('');
     const eq = sh.totalCredits ? `GPA = ${sh.totalQp.toFixed(2)} ÷ ${sh.totalCredits} = <b>${formatGpa(sh.gpa)}</b>` : 'GPA needs at least one graded GPA module.';
-    return `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">Semester ${s.semester} (Year ${String(s.year).padStart(2, '0')})</div><div class="panel-subtitle">${statusPill(sh.status)} ${sh.pending ? `${sh.pending} module${sh.pending === 1 ? '' : 's'} still without a result` : ''}</div></div></div>
+    return `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">Semester ${s.semester} (Year ${String(s.year).padStart(2, '0')})</div><div class="panel-subtitle">${statusPill(sh.status)} ${sh.pending ? `${sh.pending} module${sh.pending === 1 ? '' : 's'} still without a result` : ''}${rankNote}</div></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Module name</th><th>Credits</th><th>Grade</th><th>GP</th><th>Final QP</th></tr></thead><tbody>${body}
       <tr style="font-weight:700"><td>Total</td><td>${sh.totalCredits}</td><td></td><td></td><td>${sh.totalQp.toFixed(2)}</td></tr>
       <tr style="font-weight:800"><td>GPA</td><td></td><td></td><td></td><td>${formatGpa(sh.gpa)}</td></tr></tbody></table></div>
@@ -207,7 +213,7 @@ function viewCalc(ctx, cls) {
   const cgLine = cg.cgpa === null ? '' : `<section class="panel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">CGPA and class</div><div class="panel-subtitle">${cg.status === 'final' ? 'Final' : 'Provisional'} · ${cg.credits} credits counted over ${cg.semestersWithResults} of ${cg.semestersTotal} semesters</div></div></div>
       <p style="font-size:18px;margin:6px 0"><b>CGPA ${formatGpa(cg.cgpa)}</b> · ${esc(cg.currentClass || '—')}${cg.status === 'final' ? '' : ' <span class="form-help">(class at the current CGPA; it can change when more results arrive)</span>'}</p>
       <p class="form-help">Class cut-offs (handbook): First Class 3.70 · Second Class (Upper) 3.30 · Second Class (Lower) 3.00 · Pass 2.00. ${nextClassHint(cg.cgpa)}.</p></section>`;
-  return `<p class="form-help">${esc(me.id)}${me.name && me.name !== me.id ? ' · ' + esc(me.name) : ''} · calculated with the handbook rule SGPA = Σ(Ci × GPi) ÷ ΣCi, shown to 4 decimals like the official sheet.</p>${tables}${cgLine}`;
+  return `${picker}<p class="form-help">${esc(me.id)}${me.name && me.name !== me.id ? ' · ' + esc(me.name) : ''} · calculated with the handbook rule SGPA = Σ(Ci × GPi) ÷ ΣCi, shown to 4 decimals like the official sheet.</p>${tables}${cgLine}`;
 }
 
 /** "How your rank is calculated": the exact modules, totals and counts behind the class rank on the Dashboard. */
@@ -539,6 +545,7 @@ function bind(root, ctx) {
 
   root.onchange = async (e) => {
     const t = e.target, d = load();
+    if (t.matches('[data-calc-student]')) { ui.calcStudent = t.value; return reload(); }
     if (t.matches('[data-sem]')) { const [y, s] = t.value.split('-').map(Number); ui.year = y; ui.sem = s; ui.modCode = null; ui.problems = null; return reload(); }
     if (t.matches('[data-mod]')) { ui.modCode = t.value; ui.editId = null; ui.problems = null; return reload(); }
     if (t.matches('[data-set]')) { const key = t.dataset.set; db = { ...d, settings: { ...d.settings, [key]: t.value || null } }; return commit(ctx, db, 'Setting changed: ' + key, cid()); }
@@ -627,6 +634,7 @@ function bind(root, ctx) {
     if (act === 'stu-edit') { const s = d.students.find((x) => R.studentKey(x.id) === R.studentKey(b.dataset.id) && x.classId === cls.id); ui.editStu = s.id; reload(); $('#sId').value = s.id; $('#sName').value = s.name; return undefined; }
     if (act === 'stu-cancel') { ui.editStu = null; return reload(); }
     if (act === 'stu-del') { if (!window.confirm('Remove this student from the class list? Their saved results are kept but no longer ranked.')) return undefined; const r = R.removeStudent(d, cls.id, b.dataset.id, now()); return r.ok ? commit(ctx, r.db, 'Student removed', cls.id) : toast(r.errors[0].message, 'error'); }
+    if (act === 'calc-me') { ui.calcStudent = null; return reload(); }
     if (act === 'me') { const r = R.setSelfIndex(d, b.dataset.id, now()); return commit(ctx, r.db, 'My index number set', cls.id); }
     if (act === 'roster-cancel') { ui.rosterPreview = null; return reload(); }
     if (act === 'roster-save') { const r = R.importStudents(d, cls.id, ui.rosterPreview.rows, now()); ui.rosterPreview = null; toast(`${r.added.length} added, ${r.skipped.length} already existed${r.invalid.length ? `, ${r.invalid.length} invalid` : ''}`); return commit(ctx, r.db, 'Class list imported', cls.id); }

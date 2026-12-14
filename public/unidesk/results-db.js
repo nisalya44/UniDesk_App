@@ -515,3 +515,13 @@ export function classStandings(db, classId) {
   }
   return out;
 }
+
+/** One student's semester calculation (any student of the class), using the same rules and the same module list as the dashboard. */
+export function studentSemester(db, classId, studentId, year, semester) {
+  const students = classStudents(db, classId);
+  const stu = students.find((x) => studentKey(x.id) === studentKey(studentId));
+  if (!stu) return null;
+  const modules = classModules(db, classId, year, semester);
+  const index = indexResults(db.results.filter((r) => r.classId === classId && !r.deleted && studentKey(r.studentId) === studentKey(stu.id)));
+  return { student: stu, calc: calculateSgpa(modules, index[stu.id] || {}, rankingOptions(db)) };
+}
