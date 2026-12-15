@@ -12,3 +12,13 @@
 .pv-text :is(span,br){position:absolute;white-space:pre;color:transparent;transform-origin:0 0;cursor:text}
 .pv-text span{font-size:calc(var(--scale-factor)*var(--font-height,0px))}
 .pv-text ::selection{background:#36f5}.pv-text span.hit{background:#fc08}
+.pv-status{display:flex;flex-wrap:wrap;gap:6px 18px;padding:4px 12px;border-top:1px solid #8884;font-size:12px;opacity:.85}
+.pv-main[data-view=horizontal]{display:flex;flex-direction:row;align-items:safe center;justify-content:flex-start;gap:12px}
+.pv-main[data-view=horizontal] .pv-page{flex:none}
+.pv .pv-view{padding:6px 8px}
+.pv-props{position:absolute;inset:0;z-index:5;display:grid;place-items:center;background:#0006}
+.pv-props>div{width:min(560px,92vw);max-height:84vh;overflow:auto;padding:18px 20px;border-radius:12px;background:#fff;color:#1c1e24;box-shadow:0 20px 60px #0006}
+.pv[data-theme=dark] .pv-props>div{background:#23252b;color:#e9e9ee}.pv[data-theme=sepia] .pv-props>div{background:#f4ecd8;color:#433422}
+.pv-props h2{margin:0 0 12px;font-size:16px;overflow-wrap:anywhere}
+.pv-props-list{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0 0 14px}
+.pv-props-list dt{opacity:.65}.pv-props-list dd{margin:0;overflow-wrap:anywhere}

@@ -1,11 +1,12 @@
-import { clampZoom, clampPage, fitZoom, outputScale } from './rules.js';
+import { clampZoom, clampPage, fitZoom, outputScale, VIEWS, viewOf, spreadStart } from './rules.js';
+import { propRows } from './props.js';
 import { windowAction, reveal } from '../window-actions.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
 let root, lib, tabs = [], cur, observer, matches = [], query = '';
 const $ = s => root.querySelector(s);
 const memory = key => { try { return JSON.parse(localStorage.getItem('pv:' + key)) || {}; } catch { return {}; } };
-const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.key, JSON.stringify({ page: cur.page, zoom: cur.zoom, mode: cur.mode, rot: cur.rot, marks: cur.marks })); } catch {} };
+const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.key, JSON.stringify({ page: cur.page, zoom: cur.zoom, mode: cur.mode, rot: cur.rot, marks: cur.marks, view: cur.view })); } catch {} };
 
 function shell() {
   const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./viewer.css', import.meta.url).href });
@@ -14,26 +15,28 @@ function shell() {
   root = Object.assign(document.createElement('div'), { className: 'pv' });
   root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'PDF viewer');
   const b = (a, label, title) => `<button data-a="${a}" title="${title}" aria-label="${title}">${label}</button>`;
-  root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}
-  <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
-  ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
+  root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}${b('prev', '‹', 'Previous page (PageUp)')}
+  <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
+  ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
   <input type="search" class="pv-find" placeholder="Find, then Enter" aria-label="Find in document"><span class="pv-hits" aria-live="polite"></span>
-  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
-  <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><input type="file" accept="application/pdf" multiple hidden>`;
+  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
     if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.pin) pin(tabs[d.pin]); else if (d.go) go(+d.go); else act(d.a); };
   $('.pv-num').onchange = e => go(e.target.value);
   $('.pv-zoom').onchange = e => zoom(e.target.value / 100);
+  $('.pv-view').onchange = e => { cur.view = viewOf(e.target.value); save(); layout(); };
   $('.pv-theme').onchange = e => { root.dataset.theme = e.target.value; try { localStorage.setItem('pv-theme', e.target.value); } catch {} };
   try { root.dataset.theme = $('.pv-theme').value = localStorage.getItem('pv-theme') || 'light'; } catch {}
   $('.pv-find').onkeydown = e => { if (e.key === 'Enter') find(e.target.value, e.shiftKey ? -1 : 1); };
   $('input[type=file]').onchange = e => { [...e.target.files].forEach(f => openPdf(f, f.name)); e.target.value = ''; };
   root.ondragover = e => e.preventDefault();
   root.ondrop = e => { e.preventDefault(); e.stopPropagation(); [...e.dataTransfer.files].filter(f => /\.pdf$/i.test(f.name)).forEach(f => openPdf(f, f.name)); };
-  $('.pv-main').onscroll = () => { const top = $('.pv-main').scrollTop;
-    const el = [...$('.pv-main').children].find(p => p.offsetTop + p.offsetHeight - $('.pv-main').offsetTop > top + 40);
-    if (el) { cur.page = +el.dataset.n; $('.pv-num').value = cur.page; save(); } };
+  $('.pv-main').onscroll = () => { if (!cur || cur.view === 'single') return;
+    const main = $('.pv-main'), side = cur.view === 'horizontal', at = (side ? main.scrollLeft : main.scrollTop) + 40;
+    const el = [...main.children].find(p => side ? p.offsetLeft + p.offsetWidth - main.offsetLeft > at : p.offsetTop + p.offsetHeight - main.offsetTop > at);
+    if (el) { cur.page = +el.dataset.n; $('.pv-num').value = cur.page; status(); save(); } };
   $('.pv-main').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoom(cur.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
   window.addEventListener('keydown', keys, true); window.addEventListener('resize', resized);
 }
@@ -45,9 +48,10 @@ export async function openPdf(blob, name, ref) {
   try {
     if (!lib) { lib = await import('../vendor/pdf.min.js'); lib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.js', import.meta.url).href; }
     const task = lib.getDocument({ data: await blob.arrayBuffer(), isEvalSupported: false });
-    task.onPassword = (retry, reason) => askPassword(task, retry, reason);
+    let locked = false;
+    task.onPassword = (retry, reason) => { locked = true; askPassword(task, retry, reason); };
     const doc = await task.promise, m = memory(key);
-    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: m.marks || [], two: false, ref };
+    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: m.marks || [], two: false, ref, locked, view: viewOf(m.view) };
     tabs.push(tab); await show(tab);
   } catch (err) { alert(`Could not open ${name}: ${err.message}`); if (!tabs.length) close(); }
 }
@@ -74,7 +78,7 @@ function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { i
 async function show(tab) {
   cur = tab; matches = []; query = ''; $('.pv-hits').textContent = '';
   paintTabs();
-  $('.pv-total').textContent = '/ ' + tab.doc.numPages;
+  $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); if (!$('.pv-side').hidden) thumbs();
 }
 
@@ -84,14 +88,18 @@ async function layout() {
   const first = await tab.doc.getPage(tab.page), rotation = (first.rotate + tab.rot) % 360;
   const size = first.getViewport({ scale: 1, rotation });
   if (ticket !== tab.ticket || tab !== cur) return;
-  tab.scale = tab.mode === 'custom' ? tab.zoom : fitZoom(tab.mode, size, { width: main.clientWidth, height: main.clientHeight }, tab.two ? 2 : 1);
+  const view = tab.view, columns = tab.two && view !== 'horizontal' ? 2 : 1, total = tab.doc.numPages;
+  // Side by side pages always fit by height; "fit width" would make them taller than the window.
+  const fit = view === 'horizontal' && tab.mode === 'width' ? 'page' : tab.mode;
+  tab.scale = tab.mode === 'custom' ? tab.zoom : fitZoom(fit, size, { width: main.clientWidth, height: main.clientHeight }, columns);
   $('.pv-zoom').value = Math.round(tab.scale * 100); $('.pv-num').value = tab.page;
   observer?.disconnect();
   observer = new IntersectionObserver(list => list.forEach(e => e.isIntersecting ? draw(e.target) : drop(e.target)), { root: main, rootMargin: '600px' });
-  main.style.gridTemplateColumns = tab.two ? 'auto auto' : 'auto';
-  const page = tab.page;
-  main.replaceChildren(...Array.from({ length: tab.doc.numPages }, (_, i) => {
-    const el = document.createElement('div'); el.className = 'pv-page'; el.dataset.n = i + 1;
+  main.dataset.view = view;
+  main.style.gridTemplateColumns = view === 'horizontal' ? '' : columns === 2 ? 'auto auto' : 'auto';
+  const page = tab.page, start = view === 'single' ? spreadStart(page, columns === 2) : 1, end = view === 'single' ? Math.min(total, start + columns - 1) : total;
+  main.replaceChildren(...Array.from({ length: end - start + 1 }, (_, i) => {
+    const el = document.createElement('div'); el.className = 'pv-page'; el.dataset.n = start + i;
     el.style.cssText = `width:${size.width * tab.scale}px;height:${size.height * tab.scale}px`; return el; }));
   [...main.children].forEach(el => observer.observe(el)); go(page);
 }
@@ -117,7 +125,38 @@ async function draw(el) {
   } catch (err) { if (el.busy === id && err.name !== 'RenderingCancelledException') el.textContent = 'This page could not be rendered.'; }
 }
 
-function go(n) { cur.page = clampPage(n, cur.doc.numPages); $('.pv-num').value = cur.page; $('.pv-main').children[cur.page - 1]?.scrollIntoView(); save(); }
+function go(n) {
+  cur.page = clampPage(n, cur.doc.numPages); $('.pv-num').value = cur.page;
+  const main = $('.pv-main'), el = main.querySelector(`[data-n="${cur.page}"]`);
+  if (cur.view === 'single') { if (!el) { save(); return layout(); } main.scrollTo(0, 0); } // single page: show another page or spread
+  else el?.scrollIntoView(cur.view === 'horizontal' ? { inline: 'center', block: 'nearest' } : undefined);
+  status(); save();
+}
+const stepSize = () => cur.view === 'single' && cur.two ? 2 : 1;
+function status() {
+  if (!root || !cur) return;
+  const set = (selector, text) => { const el = $(selector); if (el) el.textContent = text; };
+  set('.pv-st-page', `Page ${cur.page} of ${cur.doc.numPages}`); set('.pv-st-zoom', Math.round((cur.scale || cur.zoom) * 100) + '%');
+  set('.pv-st-view', VIEWS[cur.view] + (cur.two && cur.view !== 'horizontal' ? ' · 2-up' : '') + (cur.rot ? ` · ${cur.rot}°` : ''));
+  set('.pv-st-read', `At ${Math.round(cur.page / cur.doc.numPages * 100)}%`);
+}
+
+/** Document properties: only what the PDF itself reports. */
+async function showProps() {
+  const open = $('.pv-props'); if (open) return open.remove();
+  const tab = cur, [meta, perms, atts, first] = await Promise.all([tab.doc.getMetadata().catch(() => ({})), tab.doc.getPermissions().catch(() => null), tab.doc.getAttachments().catch(() => null), tab.doc.getPage(1)]);
+  if (cur !== tab || !root || $('.pv-props')) return;
+  const v = first.getViewport({ scale: 1, rotation: first.rotate });
+  const rows = propRows({ info: meta.info || {}, pages: tab.doc.numPages, size: [v.width, v.height], bytes: tab.blob.size, perms, attachments: atts ? Object.keys(atts).length : 0, locked: tab.locked });
+  const box = document.createElement('div'), card = document.createElement('div'), title = document.createElement('h2'), list = document.createElement('dl'), shutBtn = document.createElement('button');
+  box.className = 'pv-props'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Document properties');
+  title.textContent = tab.name; list.className = 'pv-props-list';
+  for (const [k, val] of rows) { const dt = document.createElement('dt'), dd = document.createElement('dd'); dt.textContent = k; dd.textContent = val; list.append(dt, dd); }
+  shutBtn.type = 'button'; shutBtn.dataset.a = 'info'; shutBtn.textContent = 'Close';
+  card.append(title, list, shutBtn); box.append(card);
+  box.onclick = e => { if (e.target === box) box.remove(); };
+  root.append(box); shutBtn.focus();
+}
 function zoom(z) { cur.mode = 'custom'; cur.zoom = clampZoom(z); layout(); save(); }
 
 async function find(text, step) {
@@ -162,6 +201,8 @@ async function act(a) {
   if (!cur) return;
   if (a === 'min' || a === 'restore') return windowAction(document, a === 'min' ? 'minimize' : 'restore');
   if (a === 'side' || a === 'toc') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) a === 'side' ? thumbs() : contents(); return layout(); }
+  if (a === 'info') return showProps();
+  if (a === 'prev' || a === 'next') return go(cur.page + (a === 'next' ? 1 : -1) * stepSize());
   if (a === 'in' || a === 'out') return zoom(cur.scale * (a === 'in' ? 1.25 : 0.8));
   if (a === 'page' || a === 'width' || a === 'actual') cur.mode = a;
   else if (a === 'two') cur.two = !cur.two;
@@ -179,12 +220,13 @@ const resized = () => { clearTimeout(resizing); resizing = setTimeout(() => { if
 
 function keys(e) {
   if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
+  if (e.key === 'Escape' && $('.pv-props')) { e.preventDefault(); e.stopPropagation(); return $('.pv-props').remove(); }
   const k = e.key.toLowerCase(), typing = /INPUT|SELECT/.test(e.target.tagName);
   const ctrl = { o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
   let a = e.ctrlKey ? ctrl[k] : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
   e.stopPropagation();
   if (!typing && !e.ctrlKey && cur) {
-    const n = { home: 1, end: cur.doc.numPages, pageup: cur.page - 1, pagedown: cur.page + 1 }[k];
+    const n = { home: 1, end: cur.doc.numPages, pageup: cur.page - stepSize(), pagedown: cur.page + stepSize() }[k];
     if (n !== undefined) { e.preventDefault(); return go(n); }
   }
   if (!a) return;

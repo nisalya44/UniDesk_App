@@ -7,3 +7,9 @@ export function fitZoom(mode, page, view, columns = 1) {
 }
 /** Canvas pixel ratio, capped so very high zoom cannot exhaust memory. */
 export const outputScale = (w, h, dpr = 1) => Math.min(dpr, Math.sqrt(16e6 / (w * h)));
+
+/** Viewing modes: all pages in one scroll, one page (or spread) at a time, or pages side by side. */
+export const VIEWS = { continuous: 'Continuous', single: 'Single page', horizontal: 'Horizontal' };
+export const viewOf = v => Object.hasOwn(VIEWS, v) ? v : 'continuous';
+/** First page of the spread that holds `page` (pages 1-2, 3-4, ... when two are shown). */
+export const spreadStart = (page, two) => two ? page - ((page - 1) % 2) : page;
