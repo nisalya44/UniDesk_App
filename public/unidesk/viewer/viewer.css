@@ -69,3 +69,4 @@
 .pv-side .pv-quiz-opt{white-space:normal;overflow-wrap:anywhere;margin-bottom:6px}.pv-side .pv-quiz-opt.ok{background:#2e9e5b;color:#fff}.pv-side .pv-quiz-opt.bad{background:#d24b4b;color:#fff}
 .pv-text span.reading{background:#3b8cff66;border-radius:2px}
 .pv-readbar{align-items:center;flex-wrap:wrap;gap:6px}.pv-readbar input[type=range]{width:110px}.pv-read-speed{min-width:3ch}.pv-read-at{opacity:.8;font-size:12px}
+.pv-side[data-kind=ocr]{width:260px}.pv-ocr-note{opacity:.75;font-size:12px}

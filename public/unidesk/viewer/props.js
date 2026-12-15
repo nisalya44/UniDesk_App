@@ -32,7 +32,7 @@ export function permissionLabel(perms) {
   return denied.length ? `Not allowed: ${denied.join(', ')}` : 'No restrictions';
 }
 
-export function propRows({ info = {}, pages, size, bytes, perms, attachments, locked }) {
+export function propRows({ info = {}, pages, size, bytes, perms, attachments, locked, ocr }) {
   const text = key => (typeof info[key] === 'string' && info[key].trim()) || NA;
   const date = key => { const raw = info[key]; if (!raw) return NA; const d = parsePdfDate(raw); return d ? d.toLocaleString() : String(raw); };
   return [
@@ -43,6 +43,6 @@ export function propRows({ info = {}, pages, size, bytes, perms, attachments, lo
     ['Password to open', locked ? 'Required' : 'Not required'], ['Permissions', permissionLabel(perms)],
     ['Attachments', attachments ? String(attachments) : 'None'],
     ['Form fields', info.IsAcroFormPresent === true ? 'Yes' : info.IsAcroFormPresent === false ? 'No' : NA],
-    ['Embedded fonts', 'Not read in this version'], ['OCR text', 'Not available in the viewer yet'],
+    ['Embedded fonts', 'Not read in this version'], ['OCR text', ocr ?? 'Not available in the viewer yet'],
   ];
 }

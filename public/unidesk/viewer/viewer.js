@@ -8,10 +8,11 @@ import { createStudy } from './study.js';
 import { createCards } from './cards.js';
 import { createQuiz } from './quiz.js';
 import { createReader } from './read.js';
+import { createOcr } from './ocr.js';
 import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, quiz, reader, manager;
+let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, quiz, reader, ocr, manager;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
@@ -28,7 +29,7 @@ function shell() {
   root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}${b('prev', '‹', 'Previous page (PageUp)')}
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
-  ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('study', '📚 Notes', 'Study notes for this PDF')}${b('cards', '🃏 Cards', 'Flashcards for this PDF')}${b('quiz', '❓ Quiz', 'Multiple-choice quiz from your flashcards')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
+  ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('study', '📚 Notes', 'Study notes for this PDF')}${b('cards', '🃏 Cards', 'Flashcards for this PDF')}${b('quiz', '❓ Quiz', 'Multiple-choice quiz from your flashcards')}${b('ocr', '👁️ OCR', 'Read scanned pages so they can be selected and searched')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
   <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read aloud: voice, speed, pause')}${b('pages', 'Pages', 'Reorder, rotate, delete, extract and merge pages')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
@@ -38,6 +39,7 @@ function shell() {
   cards = createCards({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, download: (blob, name) => download(blob, name) });
   quiz = createQuiz({ tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   reader = createReader({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
+  ocr = createOcr({ tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: ocrChanged });
   drawer = createDrawer({ root, main: $('.pv-main'), marker, tab: () => cur, go: n => go(n) });
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
     if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.pin) pin(tabs[d.pin]); else if (d.go) go(+d.go); else act(d.a); };
@@ -94,10 +96,10 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); quiz.reset(); reader.stop(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
+  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
-  await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
+  await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
 }
 
 /** Placeholders for every page; only pages near the screen get a canvas. */
@@ -141,6 +143,7 @@ async function draw(el) {
     const source = await page.getTextContent();
     if (lib.TextLayer) await new lib.TextLayer({ textContentSource: source, container: text, viewport }).render();
     else await lib.renderTextLayer({ textContentSource: source, container: text, viewport }).promise;
+    if (el.busy === id) await ocr.paint(el, text, tab); // scanned pages: the text found by OCR
     text.dataset.ready = '1'; // read aloud waits for this
     paintHits(text, +el.dataset.n);
     if (S.scrollOnDraw === +el.dataset.n) { S.scrollOnDraw = null; text.querySelector('mark.now')?.scrollIntoView({ block: 'center', inline: 'nearest' }); }
@@ -164,12 +167,24 @@ function status() {
 }
 
 /** Document properties: only what the PDF itself reports. */
+/** OCR text changed on page n (or everywhere when n is null): redraw it and forget what search knew. */
+function ocrChanged(n) {
+  if (!cur) return;
+  if (n === null) { cur.texts = new Map(); for (const old of $('.pv-main').querySelectorAll('.pv-text .ocr')) old.remove(); }
+  else cur.texts?.delete(n);
+  S.key = '';
+  for (const el of $('.pv-main').children) {
+    const text = el.querySelector('.pv-text');
+    if (text && el.viewport && (n === null || +el.dataset.n === n)) ocr.paint(el, text, cur).then(() => paintHits(text, +el.dataset.n));
+  }
+}
+
 async function showProps() {
   const open = $('.pv-props'); if (open) return open.remove();
   const tab = cur, [meta, perms, atts, first] = await Promise.all([tab.doc.getMetadata().catch(() => ({})), tab.doc.getPermissions().catch(() => null), tab.doc.getAttachments().catch(() => null), tab.doc.getPage(1)]);
   if (cur !== tab || !root || $('.pv-props')) return;
   const v = first.getViewport({ scale: 1, rotation: first.rotate });
-  const rows = propRows({ info: meta.info || {}, pages: tab.doc.numPages, size: [v.width, v.height], bytes: tab.blob.size, perms, attachments: atts ? Object.keys(atts).length : 0, locked: tab.locked });
+  const rows = propRows({ info: meta.info || {}, pages: tab.doc.numPages, size: [v.width, v.height], bytes: tab.blob.size, perms, attachments: atts ? Object.keys(atts).length : 0, locked: tab.locked, ocr: await ocr.summary(tab) });
   const box = document.createElement('div'), card = document.createElement('div'), title = document.createElement('h2'), list = document.createElement('dl'), shutBtn = document.createElement('button');
   box.className = 'pv-props'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Document properties');
   title.textContent = tab.name; list.className = 'pv-props-list';
@@ -256,7 +271,11 @@ function repaint() { for (const el of $('.pv-main').children) { const text = el.
 
 async function pageText(tab, n) {
   tab.texts ??= new Map();
-  if (!tab.texts.has(n)) tab.texts.set(n, (await (await tab.doc.getPage(n)).getTextContent()).items.map(i => i.str).filter(Boolean));
+  if (!tab.texts.has(n)) {
+    let items = (await (await tab.doc.getPage(n)).getTextContent()).items.map(i => i.str).filter(Boolean);
+    if (!items.some(s => /[\p{L}\p{N}]/u.test(s))) { const rec = await ocr.page(tab, n); if (rec?.lines.length) items = rec.lines.map(l => l.t); } // scanned page: use the OCR text
+    tab.texts.set(n, items);
+  }
   return tab.texts.get(n);
 }
 
@@ -324,6 +343,7 @@ async function act(a) {
   if (a === 'pages') return managePages();
   if (a === 'undo' || a === 'redo') return marker[a]();
   if (a === 'draw') { drawer.toggle(); return resized(); }
+  if (a === 'ocr') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) ocr.show(s); return layout(); }
   if (a === 'quiz') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) quiz.show(s); return layout(); }
   if (a === 'cards') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) cards.show(s); return layout(); }
   if (a === 'study') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) study.show(s); return layout(); }
@@ -360,7 +380,7 @@ function keys(e) {
   if ($('.pv-pages')) { e.stopPropagation(); if (k === 'escape') { e.preventDefault(); manager.close(); } return; }
   // Stopping the event here also hides it from the field itself, so Enter in Find is handled here.
   if (k === 'enter' && e.target.classList.contains('pv-find')) { e.preventDefault(); e.stopPropagation(); return runSearch(e.shiftKey ? -1 : 1); }
-  if (k === 'escape' && (reader.escape() || quiz.escape() || cards.escape() || study.escape())) { e.preventDefault(); return e.stopPropagation(); }
+  if (k === 'escape' && (reader.escape() || ocr.escape() || quiz.escape() || cards.escape() || study.escape())) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && drawer.escape()) { e.preventDefault(); return e.stopPropagation(); }
   if (cur && !typing && (k === 'delete' || k === 'backspace') && drawer.removeSelected()) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && marker.hide()) { e.preventDefault(); return e.stopPropagation(); }
@@ -387,4 +407,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
+function close() { manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); ocr?.reset(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }

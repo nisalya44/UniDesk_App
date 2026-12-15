@@ -78,7 +78,7 @@ export function createReader({ root, main, tab, go, notify }) {
     if (!st.sentences.length) {
       st.empty++;
       if (prefs.auto && n < st.tab.doc.numPages && st.empty < 3) return load(n + 1);
-      notify(st.spoke ? 'Finished reading' : st.empty > 1 ? 'No readable text found. Scanned pages need OCR.' : 'No readable text on this page. Scanned pages need OCR.');
+      notify(st.spoke ? 'Finished reading' : st.empty > 1 ? 'No readable text found. Scanned pages need 👁️ OCR first.' : 'No readable text on this page. Scanned pages need 👁️ OCR first.');
       return stop();
     }
     st.empty = 0; st.spoke = true;
