@@ -72,10 +72,10 @@ test('export name is a safe file name', () => {
 
 test('backup collects markup and notes together, per PDF', () => {
   const s = fake({ 'pv:x': '{}', 'pv-annot:a.pdf:10': JSON.stringify([mark]), 'pv-study:a.pdf:10': JSON.stringify([note()]), 'pv-study:only-notes:5': JSON.stringify([note()]), 'pv-study:empty:1': '[]' });
-  assert.deepEqual(collectPdfData(s), [{ key: 'a.pdf:10', items: [mark], notes: [note()] }, { key: 'only-notes:5', items: [], notes: [note()] }]);
+  assert.deepEqual(collectPdfData(s), [{ key: 'a.pdf:10', items: [mark], notes: [note()], cards: [] }, { key: 'only-notes:5', items: [], notes: [note()], cards: [] }]);
 });
 test('notes survive a backup file and replace what was there', async () => {
-  const pdfMarks = [{ key: 'a.pdf:10', items: [mark], notes: [note()] }];
+  const pdfMarks = [{ key: 'a.pdf:10', items: [mark], notes: [note()], cards: [] }];
   const blob = await createBackup({ modules: [], assignments: [], pdfMarks }, []);
   const { state } = await readBackup(await blob.arrayBuffer());
   const s = fake({ 'pv:keep': '1', 'pv-study:old:1': JSON.stringify([note()]), 'pv-annot:old:1': JSON.stringify([mark]) });
@@ -87,7 +87,7 @@ test('notes survive a backup file and replace what was there', async () => {
 test('an older backup without notes still restores its markup', () => {
   const s = fake({ 'pv-study:old:1': JSON.stringify([note()]) });
   replacePdfData(s, [{ key: 'a.pdf:10', items: [mark] }]);
-  assert.deepEqual(collectPdfData(s), [{ key: 'a.pdf:10', items: [mark], notes: [] }]);
+  assert.deepEqual(collectPdfData(s), [{ key: 'a.pdf:10', items: [mark], notes: [], cards: [] }]);
 });
 test('a failed restore puts back both the old markup and the old notes', () => {
   const s = fake({ 'pv-annot:old:1': JSON.stringify([mark]), 'pv-study:old:1': JSON.stringify([note()]) }, 100);

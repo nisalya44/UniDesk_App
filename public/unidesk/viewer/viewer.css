@@ -62,3 +62,6 @@
 .pv-study blockquote,.pv-study-note blockquote,.pv-study-edit blockquote{margin:6px 0;padding-left:8px;border-left:3px solid #8888;font-style:italic;opacity:.85;overflow-wrap:anywhere}
 .pv-study-edit textarea{width:100%;box-sizing:border-box;min-height:90px;resize:vertical;font:inherit;padding:6px}.pv-study-edit input[type=number]{width:60px}
 .pv-study-empty{opacity:.7}
+.pv-side[data-kind=cards]{width:300px}
+.pv-card-front{font-weight:600}.pv-card-back{opacity:.9}
+.pv-flash{border:1px solid #8885;border-radius:12px;padding:14px;margin:8px 0;min-height:90px;text-align:center}.pv-flash p{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}.pv-flash hr{border:0;border-top:1px solid #8885;margin:10px 0}
