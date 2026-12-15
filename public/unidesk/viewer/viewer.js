@@ -9,10 +9,12 @@ import { createCards } from './cards.js';
 import { createQuiz } from './quiz.js';
 import { createReader } from './read.js';
 import { createOcr } from './ocr.js';
+import { createPresent } from './present.js';
+import { createPrint } from './print.js';
 import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, quiz, reader, ocr, manager;
+let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, quiz, reader, ocr, present, printer, manager;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
@@ -30,7 +32,7 @@ function shell() {
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
   ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('study', '📚 Notes', 'Study notes for this PDF')}${b('cards', '🃏 Cards', 'Flashcards for this PDF')}${b('quiz', '❓ Quiz', 'Multiple-choice quiz from your flashcards')}${b('ocr', '👁️ OCR', 'Read scanned pages so they can be selected and searched')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
-  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read aloud: voice, speed, pause')}${b('pages', 'Pages', 'Reorder, rotate, delete, extract and merge pages')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read aloud: voice, speed, pause')}${b('pages', 'Pages', 'Reorder, rotate, delete, extract and merge pages')}${b('present', '🖥️ Present', 'Presentation mode: full screen, one page at a time (Ctrl+Shift+P)')}${b('print', '🖨️', 'Print (Ctrl+P)')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
@@ -40,6 +42,8 @@ function shell() {
   quiz = createQuiz({ tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   reader = createReader({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   ocr = createOcr({ tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: ocrChanged });
+  present = createPresent({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), relayout: () => layout(), syncView: () => { $('.pv-view').value = cur.view; status(); } });
+  printer = createPrint({ root, tab: () => cur, hasMarks: () => marker.items().length > 0, source: printSource, say: text => { $('.pv-hits').textContent = text; } });
   drawer = createDrawer({ root, main: $('.pv-main'), marker, tab: () => cur, go: n => go(n) });
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
     if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.pin) pin(tabs[d.pin]); else if (d.go) go(+d.go); else act(d.a); };
@@ -211,6 +215,16 @@ async function darkTest(tab, marks) {
   };
 }
 
+/** What the print dialog draws from: the file itself, or a copy with the user's markup written in (the same copy "save marked" makes). */
+async function printSource(withMarks) {
+  const tab = cur, marks = withMarks ? marker.items() : [];
+  if (!marks.length) return { doc: tab.doc, dispose() {} };
+  const { exportPdf } = await import('./annot-export.js');
+  const bytes = await exportPdf(await tab.blob.arrayBuffer(), marks, { isDark: await darkTest(tab, marks) });
+  const task = lib.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false });
+  return { doc: await task.promise, dispose: () => task.destroy() };
+}
+
 async function exportMarked() {
   const tab = cur, marks = marker.items(), say = text => { if (root) $('.pv-hits').textContent = text; };
   if (!marks.length) return say('Nothing to export yet');
@@ -343,6 +357,8 @@ async function act(a) {
   if (a === 'pages') return managePages();
   if (a === 'undo' || a === 'redo') return marker[a]();
   if (a === 'draw') { drawer.toggle(); return resized(); }
+  if (a === 'present') return present.start();
+  if (a === 'print') return printer.open();
   if (a === 'ocr') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) ocr.show(s); return layout(); }
   if (a === 'quiz') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) quiz.show(s); return layout(); }
   if (a === 'cards') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) cards.show(s); return layout(); }
@@ -374,6 +390,7 @@ const resized = () => { clearTimeout(resizing); resizing = setTimeout(() => { if
 
 function keys(e) {
   if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
+  if (present.handle(e)) return; // presenting: every key belongs to the slideshow
   if (e.key === 'Escape' && $('.pv-props')) { e.preventDefault(); e.stopPropagation(); return $('.pv-props').remove(); }
   if (e.key === 'Escape' && !$('.pv-search').hidden) { e.preventDefault(); e.stopPropagation(); return closeSearch(); }
   const k = e.key.toLowerCase(), typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
@@ -390,8 +407,8 @@ function keys(e) {
     if (kind && marker.apply(kind)) { e.preventDefault(); return e.stopPropagation(); }
     if (e.ctrlKey && (k === 'z' || k === 'y')) { e.preventDefault(); e.stopPropagation(); return k === 'y' || e.shiftKey ? marker.redo() : marker.undo(); }
   }
-  const ctrl = { o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
-  let a = e.ctrlKey ? ctrl[k] : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
+  const ctrl = { p: 'print', o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
+  let a = e.ctrlKey ? (k === 'p' && e.shiftKey ? 'present' : ctrl[k]) : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
   e.stopPropagation();
   if (!typing && !e.ctrlKey && cur) {
     const n = { home: 1, end: cur.doc.numPages, pageup: cur.page - stepSize(), pagedown: cur.page + stepSize() }[k];
@@ -407,4 +424,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); ocr?.reset(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
+function close() { present?.abort(); printer?.abort(); manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); ocr?.reset(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
