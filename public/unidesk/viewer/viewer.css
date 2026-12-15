@@ -46,3 +46,10 @@
 .pv-note textarea{font:inherit;min-height:110px;resize:vertical;padding:8px}.pv-note div{display:flex;gap:6px}
 .pv-side .pv-row{display:flex;gap:4px;margin-bottom:4px}.pv-side .pv-row button{margin:0}.pv-side .pv-row button+button{width:auto}
 .pv-row i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.pv-pages{position:absolute;inset:0;z-index:7;display:flex;flex-direction:column;background:inherit}
+.pv-pages input[type=text]{width:230px}
+.pv-grid{flex:1;overflow:auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fill,170px);grid-auto-rows:max-content;gap:12px;justify-content:center}
+.pv .pv-grid .pv-card{display:grid;justify-items:center;gap:6px;padding:8px;border:3px solid transparent;border-radius:10px;overflow:hidden}
+.pv .pv-grid .pv-card.on{border-color:#5b6cff;background:#5b6cff33;color:inherit}
+.pv-card canvas{width:150px;background:#fff;box-shadow:0 1px 6px #0004}
+.pv-card span{font-size:12px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

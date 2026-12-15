@@ -4,9 +4,10 @@ import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory
 import { windowAction, reveal } from '../window-actions.js';
 import { createAnnotator, isDark } from './annot.js';
 import { createDrawer } from './draw.js';
+import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker, drawer;
+let root, lib, tabs = [], cur, observer, marker, drawer, manager;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
@@ -24,7 +25,7 @@ function shell() {
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
   ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
-  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('pages', 'Pages', 'Reorder, rotate, delete, extract and merge pages')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
@@ -85,7 +86,7 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; marker.hide(); drawer.clear(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
+  cur = tab; marker.hide(); drawer.clear(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
@@ -197,6 +198,25 @@ async function exportMarked() {
     say('Exported with marks');
   } catch (error) { say(''); alert(error.message); }
 }
+/** Page manager for the open PDF. Marks are written in first, so they travel with their pages. */
+function managePages() {
+  const tab = cur;
+  manager?.close();
+  manager = openPageManager({
+    root, download,
+    first: { name: tab.name, doc: tab.doc, bytes: async () => {
+      const bytes = await tab.blob.arrayBuffer(), marks = marker.items();
+      if (!marks.length) return bytes;
+      const { exportPdf } = await import('./annot-export.js');
+      return exportPdf(bytes, marks, { isDark: await darkTest(tab, marks) });
+    } },
+    open: async file => {
+      const task = lib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false });
+      task.onPassword = () => task.destroy(); // protected files cannot be merged
+      return { name: file.name, doc: await task.promise, bytes: () => file.arrayBuffer(), close: () => task.destroy() };
+    },
+  });
+}
 function zoom(z) { cur.mode = 'custom'; cur.zoom = clampZoom(z); layout(); save(); }
 
 const HISTORY = 'pv-find-history', PREFS = 'pv-find-prefs';
@@ -292,6 +312,7 @@ async function act(a) {
   if (a === 'close') return close();
   if (!cur) return;
   if (a === 'export') return exportMarked();
+  if (a === 'pages') return managePages();
   if (a === 'undo' || a === 'redo') return marker[a]();
   if (a === 'draw') { drawer.toggle(); return resized(); }
   if (a === 'notes') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) drawer.list(s); return layout(); }
@@ -324,6 +345,7 @@ function keys(e) {
   if (e.key === 'Escape' && $('.pv-props')) { e.preventDefault(); e.stopPropagation(); return $('.pv-props').remove(); }
   if (e.key === 'Escape' && !$('.pv-search').hidden) { e.preventDefault(); e.stopPropagation(); return closeSearch(); }
   const k = e.key.toLowerCase(), typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
+  if ($('.pv-pages')) { e.stopPropagation(); if (k === 'escape') { e.preventDefault(); manager.close(); } return; }
   // Stopping the event here also hides it from the field itself, so Enter in Find is handled here.
   if (k === 'enter' && e.target.classList.contains('pv-find')) { e.preventDefault(); e.stopPropagation(); return runSearch(e.shiftKey ? -1 : 1); }
   if (k === 'escape' && drawer.escape()) { e.preventDefault(); return e.stopPropagation(); }
@@ -351,4 +373,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
+function close() { manager?.close(); manager = null; observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
