@@ -2,7 +2,7 @@ import { clampZoom, clampPage, fitZoom, outputScale, VIEWS, viewOf, spreadStart 
 import { propRows } from './props.js';
 import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory } from './search-rules.js';
 import { windowAction, reveal } from '../window-actions.js';
-import { createAnnotator } from './annot.js';
+import { createAnnotator, isDark } from './annot.js';
 import { createDrawer } from './draw.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
@@ -24,7 +24,7 @@ function shell() {
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
   ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
-  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
@@ -169,6 +169,34 @@ async function showProps() {
   box.onclick = e => { if (e.target === box) box.remove(); };
   root.append(box); shutBtn.focus();
 }
+const download = (blob, name) => { const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); };
+
+/** Which highlights sit on a dark background: each page that needs it is rendered once, small. */
+async function darkTest(tab, marks) {
+  const pages = new Map();
+  for (const n of new Set(marks.filter(m => m.kind === 'highlight').map(m => m.page))) {
+    const page = await tab.doc.getPage(n), viewport = page.getViewport({ scale: 1 }), canvas = document.createElement('canvas');
+    canvas.width = viewport.width; canvas.height = viewport.height;
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    pages.set(n, { canvas, viewport });
+  }
+  return (n, rect) => {
+    const { canvas, viewport } = pages.get(n), [ax, ay, bx, by] = viewport.convertToViewportRectangle(rect);
+    return isDark(canvas, 1, Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
+  };
+}
+
+async function exportMarked() {
+  const tab = cur, marks = marker.items(), say = text => { if (root) $('.pv-hits').textContent = text; };
+  if (!marks.length) return say('Nothing to export yet');
+  say('Exporting…');
+  try {
+    const { exportPdf, exportName } = await import('./annot-export.js'); // the PDF writer loads only when needed
+    const bytes = await exportPdf(await tab.blob.arrayBuffer(), marks, { isDark: await darkTest(tab, marks) });
+    download(new Blob([bytes], { type: 'application/pdf' }), exportName(tab.name));
+    say('Exported with marks');
+  } catch (error) { say(''); alert(error.message); }
+}
 function zoom(z) { cur.mode = 'custom'; cur.zoom = clampZoom(z); layout(); save(); }
 
 const HISTORY = 'pv-find-history', PREFS = 'pv-find-prefs';
@@ -263,6 +291,7 @@ async function act(a) {
   if (a === 'open') return $('input[type=file]').click();
   if (a === 'close') return close();
   if (!cur) return;
+  if (a === 'export') return exportMarked();
   if (a === 'undo' || a === 'redo') return marker[a]();
   if (a === 'draw') { drawer.toggle(); return resized(); }
   if (a === 'notes') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) drawer.list(s); return layout(); }
@@ -282,7 +311,7 @@ async function act(a) {
   else if (a === 'mark') { cur.marks = cur.marks.includes(cur.page) ? cur.marks.filter(n => n !== cur.page) : [...cur.marks, cur.page].sort((x, y) => x - y); save(); $('.pv-hits').textContent = cur.marks.includes(cur.page) ? 'Bookmarked' : 'Bookmark removed'; return; }
   else if (a === 'full') return document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
   else if (a === 'speak') { if (speechSynthesis.speaking) return speechSynthesis.cancel(); const c = await (await cur.doc.getPage(cur.page)).getTextContent(); return speechSynthesis.speak(new SpeechSynthesisUtterance(c.items.map(i => i.str).join(' '))); }
-  else if (a === 'copy') { const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(cur.blob), download: cur.name }); link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); return; }
+  else if (a === 'copy') return download(cur.blob, cur.name);
   save(); layout();
 }
 

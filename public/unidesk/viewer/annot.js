@@ -5,7 +5,7 @@ const PREFIX = 'pv-annot:', LAST = 'pv-annot-color';
 const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
 
 /** Is the page dark under this box? Highlights need a different blend there. */
-function isDark(canvas, scale, left, top, width, height) {
+export function isDark(canvas, scale, left, top, width, height) {
   try {
     const probe = document.createElement('canvas'); probe.width = probe.height = 8;
     const ctx = probe.getContext('2d', { willReadFrequently: true });
