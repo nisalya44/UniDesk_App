@@ -1,10 +1,22 @@
 // Highlight / underline / strikethrough on selected text. Kept apart from the PDF, which is never changed.
-import { KINDS, COLORS, toRect, mergeRects, markBox, emptyHistory, addMarks, removeMark, editMark, undo, redo, parseMarks } from './annot-rules.js';
+import { COLORS, nameOf, toRect, mergeRects, markBox, emptyHistory, addMarks, removeMark, editMark, undo, redo, parseMarks } from './annot-rules.js';
 
 const PREFIX = 'pv-annot:', LAST = 'pv-annot-color';
 const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
 
-export function createAnnotator({ root, main, tab, notify }) {
+/** Is the page dark under this box? Highlights need a different blend there. */
+function isDark(canvas, scale, left, top, width, height) {
+  try {
+    const probe = document.createElement('canvas'); probe.width = probe.height = 8;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, left * scale, top * scale, Math.max(1, width * scale), Math.max(1, height * scale), 0, 0, 8, 8);
+    const d = ctx.getImageData(0, 0, 8, 8).data, light = [];
+    for (let i = 0; i < d.length; i += 4) light.push(d[i + 3] ? 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] : 255);
+    return light.sort((a, b) => a - b)[32] < 128; // the middle value is the background, not the letters
+  } catch { return false; }
+}
+
+export function createAnnotator({ root, main, tab, notify, changed = () => {} }) {
   let menu = null;
   // Reloads when the stored copy changed underneath us, for example after restoring a backup.
   const history = t => {
@@ -22,6 +34,7 @@ export function createAnnotator({ root, main, tab, notify }) {
     catch { notify('Could not save: browser storage is full'); }
     t.raw = read(PREFIX + t.key);
     for (const el of main.children) paint(el);
+    changed();
     return true;
   }
 
@@ -29,15 +42,19 @@ export function createAnnotator({ root, main, tab, notify }) {
   function paint(el) {
     const layer = el.querySelector('.pv-marks'), viewport = el.viewport;
     if (!layer || !viewport) return;
-    layer.replaceChildren(...history(tab()).items.filter(m => m.page === +el.dataset.n).flatMap(m => m.rects.map(rect => {
+    layer.replaceChildren(...history(tab()).items.filter(m => m.rects && m.page === +el.dataset.n).flatMap(m => m.rects.map(rect => {
       const [ax, ay, bx, by] = viewport.convertToViewportRectangle(rect);
       const [left, top, width, height] = markBox(toRect([ax, ay], [bx, by]), m.kind, (viewport.rotation - m.rot + 360) % 360);
       const div = document.createElement('div');
-      div.className = 'pv-mark ' + m.kind;
+      const canvas = el.querySelector('canvas');
+      const dark = canvas && isDark(canvas, canvas.width / parseFloat(el.style.width), ...toBox(rect, viewport));
+      div.className = `pv-mark ${m.kind}${dark ? ' on-dark' : ''}`;
       div.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:${COLORS[m.color]}`;
       return div;
     })));
   }
+
+  const toBox = (rect, viewport) => { const [ax, ay, bx, by] = viewport.convertToViewportRectangle(rect), r = toRect([ax, ay], [bx, by]); return [r[0], r[1], r[2] - r[0], r[3] - r[1]]; };
 
   /** The current selection, split by page and converted to PDF units. */
   function selected() {
@@ -97,7 +114,7 @@ export function createAnnotator({ root, main, tab, notify }) {
     const el = e.target.closest('.pv-page');
     if (!el?.viewport) return null;
     const box = el.getBoundingClientRect(), [x, y] = el.viewport.convertToPdfPoint(e.clientX - box.left, e.clientY - box.top);
-    return history(tab()).items.findLast(m => m.page === +el.dataset.n && m.rects.some(([x1, y1, x2, y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2));
+    return history(tab()).items.findLast(m => m.rects && m.page === +el.dataset.n && m.rects.some(([x1, y1, x2, y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2));
   };
 
   main.addEventListener('mouseup', e => {
@@ -116,14 +133,18 @@ export function createAnnotator({ root, main, tab, notify }) {
       if (!mark) return hide();
       popup(x, y, [
         ...Object.entries(COLORS).map(([name, color]) => ({ label: '', title: `Change to ${name}`, color, run: () => { commit(editMark(history(tab()), mark.id, { color: name })); hide(); } })),
-        { label: '🗑', title: `Delete ${KINDS[mark.kind].toLowerCase()}`, run: () => { commit(removeMark(history(tab()), mark.id)); hide(); } },
+        { label: '🗑', title: `Delete ${nameOf(mark).toLowerCase()}`, run: () => { commit(removeMark(history(tab()), mark.id)); hide(); } },
       ]);
     });
   });
   main.addEventListener('scroll', hide);
 
   return {
-    paint, hide, apply,
+    paint, hide, apply, popup, lastColor,
+    items: () => history(tab()).items,
+    add: marks => commit(addMarks(history(tab()), marks)),
+    edit: (id, patch) => commit(editMark(history(tab()), id, patch)),
+    remove: id => commit(removeMark(history(tab()), id)),
     undo: () => { hide(); notify(commit(undo(history(tab()))) ? 'Undone' : 'Nothing to undo'); },
     redo: () => { hide(); notify(commit(redo(history(tab()))) ? 'Redone' : 'Nothing to redo'); },
   };

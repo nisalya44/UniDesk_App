@@ -30,7 +30,19 @@
 .pv-marks{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .pv-mark{position:absolute}
 .pv-page{isolation:isolate}
-.pv-marks{mix-blend-mode:multiply}.pv[data-theme=dark] .pv-marks{mix-blend-mode:screen}
 .pv-menu{position:absolute;z-index:6;display:flex;gap:6px;padding:6px;border-radius:10px;background:#fff;color:#1c1e24;box-shadow:0 8px 28px #0006}
 .pv .pv-menu .pv-swatch{width:26px;height:26px;padding:0;border-radius:50%;border:1px solid #0003}
-.pv-mark.highlight{opacity:.75}.pv[data-theme=dark] .pv-mark.highlight{opacity:.4}
+.pv-mark.highlight{mix-blend-mode:multiply;opacity:.75}.pv-mark.highlight.on-dark{mix-blend-mode:screen;opacity:.55}
+.pv[data-theme=dark] .pv-mark.highlight{mix-blend-mode:screen;opacity:.4}.pv[data-theme=dark] .pv-mark.highlight.on-dark{mix-blend-mode:multiply;opacity:.75}
+.pv-draw{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+.pv-draw[data-tool]:not([data-tool=""]){pointer-events:auto;cursor:crosshair;touch-action:none}
+.pv-draw[data-tool=select]{cursor:default}.pv-draw[data-tool=select] g{cursor:move}
+.pv-draw:not([data-tool=""]) g,.pv-draw[data-tool=""] g rect{pointer-events:auto}
+.pv-selected{fill:none;stroke:#5b6cff;stroke-width:1.5;stroke-dasharray:5 4;pointer-events:none}
+.pv-drawing .pv-text{user-select:none}
+.pv .pv-tools .pv-swatch{width:24px;height:24px;padding:0;border-radius:50%;border:1px solid #0004}
+.pv .pv-tools .pv-swatch.on{outline:3px solid #5b6cff;outline-offset:1px}
+.pv-note{position:absolute;z-index:6;top:50%;left:50%;transform:translate(-50%,-50%);width:min(340px,90vw);padding:12px;border-radius:12px;background:#fff;color:#1c1e24;box-shadow:0 20px 60px #0006;display:grid;gap:8px}
+.pv-note textarea{font:inherit;min-height:110px;resize:vertical;padding:8px}.pv-note div{display:flex;gap:6px}
+.pv-side .pv-row{display:flex;gap:4px;margin-bottom:4px}.pv-side .pv-row button{margin:0}.pv-side .pv-row button+button{width:auto}
+.pv-row i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}

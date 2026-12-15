@@ -3,9 +3,10 @@ import { propRows } from './props.js';
 import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory } from './search-rules.js';
 import { windowAction, reveal } from '../window-actions.js';
 import { createAnnotator } from './annot.js';
+import { createDrawer } from './draw.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker;
+let root, lib, tabs = [], cur, observer, marker, drawer;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
@@ -22,12 +23,13 @@ function shell() {
   root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}${b('prev', '‹', 'Previous page (PageUp)')}
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
-  ${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
+  ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
   <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
-  marker = createAnnotator({ root, main: $('.pv-main'), tab: () => cur, notify: text => { $('.pv-hits').textContent = text; } });
+  marker = createAnnotator({ root, main: $('.pv-main'), tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: () => { drawer?.refresh(); const s = $('.pv-side'); if (!s.hidden && s.dataset.kind === 'notes') drawer.list(s); } });
+  drawer = createDrawer({ root, main: $('.pv-main'), marker, tab: () => cur, go: n => go(n) });
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
     if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.pin) pin(tabs[d.pin]); else if (d.go) go(+d.go); else act(d.a); };
   $('.pv-num').onchange = e => go(e.target.value);
@@ -35,7 +37,6 @@ function shell() {
   $('.pv-view').onchange = e => { cur.view = viewOf(e.target.value); save(); layout(); };
   $('.pv-theme').onchange = e => { root.dataset.theme = e.target.value; try { localStorage.setItem('pv-theme', e.target.value); } catch {} };
   try { root.dataset.theme = $('.pv-theme').value = localStorage.getItem('pv-theme') || 'light'; } catch {}
-  $('.pv-find').onkeydown = e => { if (e.key === 'Enter') runSearch(e.shiftKey ? -1 : 1); };
   $('.pv-scope').onchange = () => { savePrefs(); if ($('.pv-find').value.trim()) runSearch(1); };
   loadPrefs();
   $('input[type=file]').onchange = e => { [...e.target.files].forEach(f => openPdf(f, f.name)); e.target.value = ''; };
@@ -84,10 +85,10 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; marker.hide(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
+  cur = tab; marker.hide(); drawer.clear(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
-  await layout(); if (!$('.pv-side').hidden) thumbs();
+  await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
 }
 
 /** Placeholders for every page; only pages near the screen get a canvas. */
@@ -124,9 +125,10 @@ async function draw(el) {
     el.style.width = viewport.width + 'px'; el.style.height = viewport.height + 'px'; el.style.setProperty('--scale-factor', tab.scale);
     const text = Object.assign(document.createElement('div'), { className: 'pv-text' });
     const marks = Object.assign(document.createElement('div'), { className: 'pv-marks' });
-    el.replaceChildren(canvas, marks, text); el.viewport = viewport; marker.paint(el);
+    el.replaceChildren(canvas, marks, text, drawer.layer()); el.viewport = viewport; marker.paint(el); drawer.paint(el);
     el.job = page.render({ canvasContext: canvas.getContext('2d'), viewport, transform: [r, 0, 0, r, 0, 0] });
     await el.job.promise;
+    marker.paint(el); // now the page colours are known
     const source = await page.getTextContent();
     if (lib.TextLayer) await new lib.TextLayer({ textContentSource: source, container: text, viewport }).render();
     else await lib.renderTextLayer({ textContentSource: source, container: text, viewport }).promise;
@@ -262,6 +264,8 @@ async function act(a) {
   if (a === 'close') return close();
   if (!cur) return;
   if (a === 'undo' || a === 'redo') return marker[a]();
+  if (a === 'draw') { drawer.toggle(); return resized(); }
+  if (a === 'notes') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) drawer.list(s); return layout(); }
   if (a === 'min' || a === 'restore') return windowAction(document, a === 'min' ? 'minimize' : 'restore');
   if (a === 'side' || a === 'toc') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) a === 'side' ? thumbs() : contents(); return layout(); }
   if (a === 'info') return showProps();
@@ -290,7 +294,11 @@ function keys(e) {
   if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
   if (e.key === 'Escape' && $('.pv-props')) { e.preventDefault(); e.stopPropagation(); return $('.pv-props').remove(); }
   if (e.key === 'Escape' && !$('.pv-search').hidden) { e.preventDefault(); e.stopPropagation(); return closeSearch(); }
-  const k = e.key.toLowerCase(), typing = /INPUT|SELECT/.test(e.target.tagName);
+  const k = e.key.toLowerCase(), typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
+  // Stopping the event here also hides it from the field itself, so Enter in Find is handled here.
+  if (k === 'enter' && e.target.classList.contains('pv-find')) { e.preventDefault(); e.stopPropagation(); return runSearch(e.shiftKey ? -1 : 1); }
+  if (k === 'escape' && drawer.escape()) { e.preventDefault(); return e.stopPropagation(); }
+  if (cur && !typing && (k === 'delete' || k === 'backspace') && drawer.removeSelected()) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && marker.hide()) { e.preventDefault(); return e.stopPropagation(); }
   if (cur && !typing) {
     const kind = !e.ctrlKey && !e.altKey && { h: 'highlight', u: 'underline', s: 'strike' }[k];
