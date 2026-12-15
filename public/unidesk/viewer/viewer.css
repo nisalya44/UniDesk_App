@@ -67,3 +67,5 @@
 .pv-flash{border:1px solid #8885;border-radius:12px;padding:14px;margin:8px 0;min-height:90px;text-align:center}.pv-flash p{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}.pv-flash hr{border:0;border-top:1px solid #8885;margin:10px 0}
 .pv-side[data-kind=quiz]{width:300px}
 .pv-side .pv-quiz-opt{white-space:normal;overflow-wrap:anywhere;margin-bottom:6px}.pv-side .pv-quiz-opt.ok{background:#2e9e5b;color:#fff}.pv-side .pv-quiz-opt.bad{background:#d24b4b;color:#fff}
+.pv-text span.reading{background:#3b8cff66;border-radius:2px}
+.pv-readbar{align-items:center;flex-wrap:wrap;gap:6px}.pv-readbar input[type=range]{width:110px}.pv-read-speed{min-width:3ch}.pv-read-at{opacity:.8;font-size:12px}
