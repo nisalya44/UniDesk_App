@@ -22,3 +22,8 @@
 .pv-props h2{margin:0 0 12px;font-size:16px;overflow-wrap:anywhere}
 .pv-props-list{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0 0 14px}
 .pv-props-list dt{opacity:.65}.pv-props-list dd{margin:0;overflow-wrap:anywhere}
+.pv-search[hidden]{display:none}
+.pv-search .pv-find{flex:0 1 280px;min-width:140px}
+.pv-count{min-width:90px;opacity:.8}
+.pv-text mark{background:#fc08;color:transparent;border-radius:2px}
+.pv-text mark.now{background:#ff8a00cc;outline:2px solid #ff8a00}

@@ -1,9 +1,12 @@
 import { clampZoom, clampPage, fitZoom, outputScale, VIEWS, viewOf, spreadStart } from './rules.js';
 import { propRows } from './props.js';
+import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory } from './search-rules.js';
 import { windowAction, reveal } from '../window-actions.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, matches = [], query = '';
+let root, lib, tabs = [], cur, observer;
+const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
+let S = blank(); // the current search
 const $ = s => root.querySelector(s);
 const memory = key => { try { return JSON.parse(localStorage.getItem('pv:' + key)) || {}; } catch { return {}; } };
 const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.key, JSON.stringify({ page: cur.page, zoom: cur.zoom, mode: cur.mode, rot: cur.rot, marks: cur.marks, view: cur.view })); } catch {} };
@@ -18,8 +21,9 @@ function shell() {
   root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}${b('prev', '‹', 'Previous page (PageUp)')}
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
-  <input type="search" class="pv-find" placeholder="Find, then Enter" aria-label="Find in document"><span class="pv-hits" aria-live="polite"></span>
+  ${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
   <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read page aloud')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
+  <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
@@ -29,7 +33,9 @@ function shell() {
   $('.pv-view').onchange = e => { cur.view = viewOf(e.target.value); save(); layout(); };
   $('.pv-theme').onchange = e => { root.dataset.theme = e.target.value; try { localStorage.setItem('pv-theme', e.target.value); } catch {} };
   try { root.dataset.theme = $('.pv-theme').value = localStorage.getItem('pv-theme') || 'light'; } catch {}
-  $('.pv-find').onkeydown = e => { if (e.key === 'Enter') find(e.target.value, e.shiftKey ? -1 : 1); };
+  $('.pv-find').onkeydown = e => { if (e.key === 'Enter') runSearch(e.shiftKey ? -1 : 1); };
+  $('.pv-scope').onchange = () => { savePrefs(); if ($('.pv-find').value.trim()) runSearch(1); };
+  loadPrefs();
   $('input[type=file]').onchange = e => { [...e.target.files].forEach(f => openPdf(f, f.name)); e.target.value = ''; };
   root.ondragover = e => e.preventDefault();
   root.ondrop = e => { e.preventDefault(); e.stopPropagation(); [...e.dataTransfer.files].filter(f => /\.pdf$/i.test(f.name)).forEach(f => openPdf(f, f.name)); };
@@ -76,7 +82,7 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; matches = []; query = ''; $('.pv-hits').textContent = '';
+  cur = tab; S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); if (!$('.pv-side').hidden) thumbs();
@@ -121,7 +127,8 @@ async function draw(el) {
     const source = await page.getTextContent();
     if (lib.TextLayer) await new lib.TextLayer({ textContentSource: source, container: text, viewport }).render();
     else await lib.renderTextLayer({ textContentSource: source, container: text, viewport }).promise;
-    if (query) text.querySelectorAll('span').forEach(s => s.classList.toggle('hit', s.textContent.toLowerCase().includes(query)));
+    paintHits(text, +el.dataset.n);
+    if (S.scrollOnDraw === +el.dataset.n) { S.scrollOnDraw = null; text.querySelector('mark.now')?.scrollIntoView({ block: 'center', inline: 'nearest' }); }
   } catch (err) { if (el.busy === id && err.name !== 'RenderingCancelledException') el.textContent = 'This page could not be rendered.'; }
 }
 
@@ -159,20 +166,72 @@ async function showProps() {
 }
 function zoom(z) { cur.mode = 'custom'; cur.zoom = clampZoom(z); layout(); save(); }
 
-async function find(text, step) {
-  const tab = cur, q = text.trim().toLowerCase(); if (!q) return;
-  if (q !== query) {
-    query = q; matches = []; $('.pv-hits').textContent = 'Searching…';
-    for (let n = 1; n <= tab.doc.numPages; n++) {
-      const c = await (await tab.doc.getPage(n)).getTextContent();
-      if (query !== q || cur !== tab) return;
-      if (c.items.map(i => i.str).join('').toLowerCase().includes(q)) matches.push(n);
-    }
-    tab.hit = -1; await layout();
+const HISTORY = 'pv-find-history', PREFS = 'pv-find-prefs';
+const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+const options = () => ({ caseSensitive: $('[data-a=scase]').classList.contains('on'), wholeWord: $('[data-a=sword]').classList.contains('on') });
+function loadPrefs() { const p = readJson(PREFS, {}); $('[data-a=scase]').classList.toggle('on', p.caseSensitive === true); $('[data-a=sword]').classList.toggle('on', p.wholeWord === true); $('.pv-scope').value = p.scope === 'page' ? 'page' : 'all'; }
+function savePrefs() { try { localStorage.setItem(PREFS, JSON.stringify({ ...options(), scope: $('.pv-scope').value })); } catch {} }
+function refreshHistory() { const list = readJson(HISTORY, []); $('#pv-history').replaceChildren(...(Array.isArray(list) ? list : []).map(q => Object.assign(document.createElement('option'), { value: String(q) }))); }
+
+function openSearch() { $('.pv-search').hidden = false; refreshHistory(); $('.pv-find').focus(); $('.pv-find').select(); window.dispatchEvent(new Event('resize')); }
+function closeSearch() { clearSearch(false); $('.pv-search').hidden = true; window.dispatchEvent(new Event('resize')); $('.pv-main').focus(); }
+function clearSearch(wipe = true) { S = blank(); $('.pv-count').textContent = ''; if (wipe) { $('.pv-find').value = ''; $('.pv-find').focus(); } repaint(); }
+
+/** Highlights the matching words of a page, the current match in a stronger colour. */
+function paintHits(text, n) {
+  const live = S.matcher && S.tab === cur, now = live && S.at?.page === n ? S.at.nth : -1;
+  let seen = 0;
+  for (const span of text.querySelectorAll('span')) {
+    if (!live) { if (span.firstElementChild) span.textContent = span.textContent; continue; }
+    const parts = splitMatches(span.textContent, S.matcher);
+    if (!parts.some(p => p.hit)) { if (span.firstElementChild) span.textContent = span.textContent; continue; }
+    span.replaceChildren(...parts.map(p => {
+      if (!p.hit) return document.createTextNode(p.text);
+      const mark = Object.assign(document.createElement('mark'), { textContent: p.text, className: seen++ === now ? 'hit now' : 'hit' }); return mark; }));
   }
-  if (!matches.length) { $('.pv-hits').textContent = 'No matches'; return; }
-  tab.hit = (tab.hit + step + matches.length) % matches.length; go(matches[tab.hit]);
-  $('.pv-hits').textContent = `Match page ${tab.hit + 1}/${matches.length}`;
+}
+function repaint() { for (const el of $('.pv-main').children) { const text = el.querySelector('.pv-text'); if (text) paintHits(text, +el.dataset.n); } }
+
+async function pageText(tab, n) {
+  tab.texts ??= new Map();
+  if (!tab.texts.has(n)) tab.texts.set(n, (await (await tab.doc.getPage(n)).getTextContent()).items.map(i => i.str).filter(Boolean));
+  return tab.texts.get(n);
+}
+
+async function runSearch(dir = 1) {
+  const tab = cur, q = $('.pv-find').value.trim();
+  if (!q) return clearSearch(false);
+  const o = options(), scope = $('.pv-scope').value, key = JSON.stringify([q, o, scope, scope === 'page' ? tab.page : 0]);
+  if (S.key === key && S.tab === tab && S.done) return stepMatch(dir);
+  const ticket = Symbol(), total = tab.doc.numPages;
+  S = { ...blank(), key, tab, matcher: makeMatcher(q, o), ticket };
+  try { localStorage.setItem(HISTORY, JSON.stringify(addHistory(readJson(HISTORY, []), q))); } catch {}
+  refreshHistory();
+  const pages = scope === 'page' ? [tab.page] : Array.from({ length: total }, (_, i) => i + 1);
+  $('.pv-count').textContent = 'Searching…';
+  for (const n of pages) {
+    let items;
+    try { items = await pageText(tab, n); } catch { continue; } // an unreadable page is skipped, not fatal
+    if (S.ticket !== ticket || cur !== tab) return;
+    const count = items.reduce((sum, str) => sum + countMatches(str, S.matcher), 0);
+    if (count) { S.rows.push({ page: n, count }); S.total += count; }
+    if (n % 25 === 0 && total > 25) $('.pv-count').textContent = `Searching ${n} of ${total} pages…`;
+  }
+  S.done = true;
+  if (!S.total) { $('.pv-count').textContent = 'No matches'; return repaint(); }
+  S.idx = startIndex(S.rows, tab.page) - 1; // the first match on or after the current page
+  stepMatch(1);
+}
+
+function stepMatch(dir) {
+  if (!S.total) return;
+  S.idx = (S.idx + dir + S.total) % S.total;
+  S.at = locate(S.rows, S.idx);
+  $('.pv-count').textContent = `${S.idx + 1} of ${S.total} · page ${S.at.page}`;
+  if (cur.page !== S.at.page || !$('.pv-main').querySelector(`[data-n="${S.at.page}"]`)) go(S.at.page); // the page's draw paints the highlight
+  repaint();
+  const mark = $('.pv-main').querySelector('mark.now');
+  if (mark) mark.scrollIntoView({ block: 'center', inline: 'nearest' }); else S.scrollOnDraw = S.at.page; // the page is not drawn yet
 }
 
 function thumbs() {
@@ -202,6 +261,11 @@ async function act(a) {
   if (a === 'min' || a === 'restore') return windowAction(document, a === 'min' ? 'minimize' : 'restore');
   if (a === 'side' || a === 'toc') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) a === 'side' ? thumbs() : contents(); return layout(); }
   if (a === 'info') return showProps();
+  if (a === 'find') return openSearch();
+  if (a === 'snext' || a === 'sprev') return runSearch(a === 'snext' ? 1 : -1);
+  if (a === 'scase' || a === 'sword') { $(`[data-a=${a}]`).classList.toggle('on'); savePrefs(); if ($('.pv-find').value.trim()) runSearch(1); return; }
+  if (a === 'sclear') return clearSearch(true);
+  if (a === 'sclose') return closeSearch();
   if (a === 'prev' || a === 'next') return go(cur.page + (a === 'next' ? 1 : -1) * stepSize());
   if (a === 'in' || a === 'out') return zoom(cur.scale * (a === 'in' ? 1.25 : 0.8));
   if (a === 'page' || a === 'width' || a === 'actual') cur.mode = a;
@@ -221,6 +285,7 @@ const resized = () => { clearTimeout(resizing); resizing = setTimeout(() => { if
 function keys(e) {
   if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
   if (e.key === 'Escape' && $('.pv-props')) { e.preventDefault(); e.stopPropagation(); return $('.pv-props').remove(); }
+  if (e.key === 'Escape' && !$('.pv-search').hidden) { e.preventDefault(); e.stopPropagation(); return closeSearch(); }
   const k = e.key.toLowerCase(), typing = /INPUT|SELECT/.test(e.target.tagName);
   const ctrl = { o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
   let a = e.ctrlKey ? ctrl[k] : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
@@ -231,7 +296,8 @@ function keys(e) {
   }
   if (!a) return;
   e.preventDefault();
-  if (a === 'find' || a === 'num') $('.pv-' + a).select();
+  if (a === 'find') openSearch();
+  else if (a === 'num') $('.pv-num').select();
   else if (a === 'shut') cur && shut(cur);
   else if (a === 'next') show(tabs[(tabs.indexOf(cur) + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
   else act(a);
