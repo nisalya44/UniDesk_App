@@ -1,5 +1,6 @@
 import { clampZoom, clampPage, fitZoom, outputScale } from './rules.js';
 import { windowAction, reveal } from '../window-actions.js';
+import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
 let root, lib, tabs = [], cur, observer, matches = [], query = '';
 const $ = s => root.querySelector(s);
@@ -21,7 +22,7 @@ function shell() {
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><input type="file" accept="application/pdf" multiple hidden>`;
   document.body.append(root);
   root.onclick = e => { const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
-    if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.go) go(+d.go); else act(d.a); };
+    if (d.tab) show(tabs[d.tab]); else if (d.shut) shut(tabs[d.shut]); else if (d.pin) pin(tabs[d.pin]); else if (d.go) go(+d.go); else act(d.a); };
   $('.pv-num').onchange = e => go(e.target.value);
   $('.pv-zoom').onchange = e => zoom(e.target.value / 100);
   $('.pv-theme').onchange = e => { root.dataset.theme = e.target.value; try { localStorage.setItem('pv-theme', e.target.value); } catch {} };
@@ -37,7 +38,7 @@ function shell() {
   window.addEventListener('keydown', keys, true); window.addEventListener('resize', resized);
 }
 
-export async function openPdf(blob, name) {
+export async function openPdf(blob, name, ref) {
   if (!root) shell(); else reveal(root); // opening another file brings a minimised viewer back, in a new tab
   const key = `${name}:${blob.size}`, have = tabs.find(t => t.key === key);
   if (have) return show(have);
@@ -46,7 +47,7 @@ export async function openPdf(blob, name) {
     const task = lib.getDocument({ data: await blob.arrayBuffer(), isEvalSupported: false });
     task.onPassword = (retry, reason) => askPassword(task, retry, reason);
     const doc = await task.promise, m = memory(key);
-    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: m.marks || [], two: false };
+    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: m.marks || [], two: false, ref };
     tabs.push(tab); await show(tab);
   } catch (err) { alert(`Could not open ${name}: ${err.message}`); if (!tabs.length) close(); }
 }
@@ -59,10 +60,20 @@ function askPassword(task, retry, reason) {
   f.lastElementChild.onclick = () => { f.remove(); task.destroy(); };
 }
 
+/** Tab name, its own ×, and a pin for files that come from the workspace. */
+function paintTabs() {
+  const pins = loadPins(localStorage);
+  $('.pv-tabs').replaceChildren(...tabs.flatMap((t, i) => [['tab', t.name], ['shut', '×'], ...(t.ref != null ? [['pin', '📌']] : [])].map(([k, label]) => {
+    const el = document.createElement('button'); el.dataset[k] = i; el.textContent = label;
+    if (k === 'tab' && t === cur) el.className = 'on';
+    if (k === 'pin') { const on = isPinned(pins, t.ref); el.title = on ? 'Pinned: reopens after a restart. Click to unpin' : 'Pin: reopen this PDF after a restart'; el.setAttribute('aria-pressed', on); el.style.opacity = on ? '1' : '.4'; }
+    return el; })));
+}
+function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
+
 async function show(tab) {
   cur = tab; matches = []; query = ''; $('.pv-hits').textContent = '';
-  $('.pv-tabs').replaceChildren(...tabs.flatMap((t, i) => [['tab', t.name], ['shut', '×']].map(([k, label]) => {
-    const el = document.createElement('button'); el.dataset[k] = i; el.textContent = label; if (k === 'tab' && t === tab) el.className = 'on'; return el; })));
+  paintTabs();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages;
   await layout(); if (!$('.pv-side').hidden) thumbs();
 }
@@ -185,4 +196,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; }
+function close() { observer?.disconnect(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }

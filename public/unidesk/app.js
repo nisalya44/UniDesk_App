@@ -2,6 +2,7 @@ import { createBackup, readBackup, validateState } from './backup.js';
 import { mountHeroFx } from './hero-fx.js';
 import { closeTop } from './close-top.js';
 import { windowAction } from './window-actions.js';
+import { showPinned } from './pinned-restore.js';
 import { moduleOptions, inScope, validScope, isScope } from './module-picker.js';
 import { CAL_TYPES, calendarEntries, weekDates, hourRows } from './calendar-rules.js';
 import { CATEGORIES, FILTERS, todoItems, filterTodos, sortTodos, todoProgress, isOverdue, toggleAssignment } from './todo-rules.js';
@@ -301,7 +302,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   let uploadContext={category:'Resources',moduleId:null,paperType:null};let pastPaperTab='Question Papers';
   function chooseFiles(category='Resources',moduleId=null,paperType=null){uploadContext={category,moduleId,paperType};$('#hiddenFileInput').accept='';$('#hiddenFileInput').click();}
   $('#hiddenFileInput').addEventListener('change',async e=>{const files=[...e.target.files];if(!files.length)return;let added=0;for(const file of files){const id=uid();try{await putBlob(id,file);state.files.push({id,name:file.name,size:file.size,type:file.type,category:uploadContext.category,moduleId:uploadContext.moduleId,...(uploadContext.category==='Past Papers'?{paperType:uploadContext.paperType||'Question Papers'}:{}),createdAt:new Date().toISOString(),isUpload:true});added++;}catch(err){console.error(err);toast(`Could not store ${file.name}. Browser storage may be unavailable.`,'error');}}save();e.target.value='';render();if(added)notifyActivity('files',added===1?'File added':`${added} files added`,added===1?actClip(files[0].name):uploadContext.category,{key:'upload:'+files.map(f=>f.name).join('|')});});
-  async function previewFile(id,metaOverride){const meta=metaOverride||state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const type=blob.type||meta.type||(/\.pdf$/i.test(meta.name)?'application/pdf':'');if(type.includes('pdf')){const {openPdf}=await import('./viewer/viewer.js');await openPdf(blob,meta.name);return;}if(type.startsWith('image/')){const {openImages}=await import('./viewer/image.js');const list=metaOverride?[meta]:state.files.filter(f=>!f.url&&(f.type||'').startsWith('image/'));openImages(list.map(f=>({name:f.name,load:()=>getBlob(f.id)})),list.findIndex(f=>f.id===id));return;}await openOutside(id,meta,blob);}catch(e){toast('Could not preview this file.','error');}}
+  async function previewFile(id,metaOverride){const meta=metaOverride||state.files.find(f=>f.id===id);if(!meta)return;if(meta.url){window.open(meta.url,'_blank','noopener,noreferrer');return;}try{const blob=await getBlob(id);if(!blob){toast('File data is not available in this browser.','error');return;}const type=blob.type||meta.type||(/\.pdf$/i.test(meta.name)?'application/pdf':'');if(type.includes('pdf')){const {openPdf}=await import('./viewer/viewer.js');await openPdf(blob,meta.name,metaOverride?undefined:meta.id);return;}if(type.startsWith('image/')){const {openImages}=await import('./viewer/image.js');const list=metaOverride?[meta]:state.files.filter(f=>!f.url&&(f.type||'').startsWith('image/'));openImages(list.map(f=>({name:f.name,load:()=>getBlob(f.id)})),list.findIndex(f=>f.id===id));return;}await openOutside(id,meta,blob);}catch(e){toast('Could not preview this file.','error');}}
   // Word, PowerPoint, Excel and other files open in the app Windows uses for them.
   async function openOutside(id,meta,blob){
     const desk=window.parent.unideskFiles||window.unideskFiles;
@@ -2746,4 +2747,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   const requested=new URLSearchParams(location.search).get('page');if(requested){if(requested.startsWith('module/')){page='module';currentModuleId=requested.slice(7);}else page=requested;}
   undoInit();
   render();
+  // Pinned PDFs: offered on start and whenever the PDF viewer is closed.
+  const offerPinned=()=>showPinned(document,{storage:localStorage,files:()=>state.files,getBlob:id=>getBlob(id),openPdf:async(blob,name,ref)=>(await import('./viewer/viewer.js')).openPdf(blob,name,ref)});
+  setTimeout(offerPinned,900);document.addEventListener('pv-closed',()=>setTimeout(offerPinned,0));
 })();

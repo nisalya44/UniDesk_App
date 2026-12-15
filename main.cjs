@@ -43,7 +43,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   mainWindow = win;
-  win.on('close', createCloseGuard({ window: () => win, isQuitting: () => background.isQuitting(), onClose: event => background.onClose(event) }));
+  win.on('close', createCloseGuard({ window: () => win, isQuitting: () => background.isQuitting(), fromTaskbar: () => win.isMinimized() || !win.isVisible(), onClose: event => background.onClose(event) }));
   // Minimise and restore-down go to the open file first; the app only follows when nothing is open.
   const windowGuard = createWindowGuard({ window: () => win });
   // The media player can pause itself when the window is out of sight.

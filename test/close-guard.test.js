@@ -32,3 +32,11 @@ test('quitting is never held back', async () => {
   await press();
   assert.deepEqual(log, ['onClose']);
 });
+test('Close from the taskbar preview closes the whole app at once', async () => {
+  const log = [];
+  let handler;
+  const win = { isDestroyed: () => false, webContents: { executeJavaScript: async () => true }, close: () => handler({ preventDefault: () => log.push('prevented') }) };
+  handler = guard.createCloseGuard({ window: () => win, isQuitting: () => false, fromTaskbar: () => true, onClose: () => log.push('onClose'), timeout: 20 });
+  await handler({ preventDefault: () => log.push('prevented') });
+  assert.deepEqual(log, ['onClose']);
+});
