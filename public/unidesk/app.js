@@ -617,7 +617,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   const KIND = { assignment:{c:'#e7af6b',l:'Assignment'}, exam:{c:'#b194ff',l:'Exam'}, countdown:{c:'#f08aa0',l:'Countdown'}, event:{c:'#6d9aff',l:'Class'}, study:{c:'#5ccbbd',l:'Study'} };
 
   const APDEF={mode:'dark',accent:null,bg:'none',blur:0,dim:35,glass:78,glassOn:true,gblur:14,autoMatch:true,scale:100,palette:null,hasImage:false,imgPalette:null};
-  const PFDEF={animations:true,particles:true,ticker:true,weekStrip:true,clock24:false,seconds:true};
+  const PFDEF={animations:true,particles:true,ticker:true,weekStrip:true,clock24:false,seconds:true,restoreAuto:false};
   const getAp=()=>({...APDEF,mode:state.settings.theme||'dark',...(state.settings.appearance||{})});
   const getPf=()=>({...PFDEF,...(state.settings.prefs||{})});
   // ---------- Live date & time (shown in the top bar on every page)
@@ -860,6 +860,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       </section><section class="st-card"><h3>Motion &amp; effects</h3><p>Animations are subtle but you can turn them off any time.</p>${sw('animations','Animations','Moving parts, transitions and chart animations',P.animations)}${sw('particles','Banner particles','Connected dots that follow your pointer on the dashboard',P.particles)}</section>
       <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
       <section class="st-card wide"><h3>Windows startup</h3><div id="startupBox"></div></section>
+      <section class="st-card wide"><h3>PDF viewer</h3>${sw('restoreAuto','Reopen my PDFs automatically','When UniDesk starts, bring back the PDFs that were open last time and your pinned ones. Off: a button offers it instead.',P.restoreAuto)}</section>
       <section class="st-card wide"><h3>Background mode</h3><div id="trayBox"></div></section>
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
     }else{
@@ -2756,6 +2757,6 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   undoInit();
   render();
   // Pinned PDFs: offered on start and whenever the PDF viewer is closed.
-  const offerPinned=()=>showPinned(document,{storage:localStorage,files:()=>state.files,getBlob:id=>getBlob(id),openPdf:async(blob,name,ref)=>(await import('./viewer/viewer.js')).openPdf(blob,name,ref)});
-  setTimeout(offerPinned,900);document.addEventListener('pv-closed',()=>setTimeout(offerPinned,0));
+  const offerPinned=(auto=false)=>showPinned(document,{storage:localStorage,files:()=>state.files,getBlob:id=>getBlob(id),openPdf:async(blob,name,ref)=>(await import('./viewer/viewer.js')).openPdf(blob,name,ref),auto});
+  setTimeout(()=>offerPinned(getPf().restoreAuto===true),900);document.addEventListener('pv-closed',()=>setTimeout(()=>offerPinned(false),0));
 })();

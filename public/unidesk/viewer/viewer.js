@@ -11,6 +11,7 @@ import { createReader } from './read.js';
 import { createOcr } from './ocr.js';
 import { createPresent } from './present.js';
 import { createPrint } from './print.js';
+import { saveSession, clearSession } from './session-rules.js';
 import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
@@ -89,6 +90,8 @@ function askPassword(task, retry, reason) {
 }
 
 /** Tab name, its own ×, and a pin for files that come from the workspace. */
+/** Remembers which workspace PDFs are open, for "reopen from last time". Closing the whole viewer forgets them. */
+function remember() { if (root) saveSession(localStorage, tabs.filter(t => t.ref != null).map(t => ({ id: t.ref, name: t.name })), cur?.ref ?? null); }
 function paintTabs() {
   const pins = loadPins(localStorage);
   $('.pv-tabs').replaceChildren(...tabs.flatMap((t, i) => [['tab', t.name], ['shut', '×'], ...(t.ref != null ? [['pin', '📌']] : [])].map(([k, label]) => {
@@ -101,7 +104,7 @@ function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { i
 
 async function show(tab) {
   cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
-  paintTabs();
+  paintTabs(); remember();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
 }
@@ -424,4 +427,4 @@ function keys(e) {
 }
 
 function shut(tab) { tab.task.destroy(); tabs = tabs.filter(t => t !== tab); if (!tabs.length) close(); else show(tab === cur ? tabs[0] : cur); }
-function close() { present?.abort(); printer?.abort(); manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); ocr?.reset(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
+function close() { clearSession(localStorage); present?.abort(); printer?.abort(); manager?.close(); manager = null; observer?.disconnect(); reader?.stop(); ocr?.reset(); speechSynthesis.cancel(); tabs.forEach(t => t.task.destroy()); tabs = []; cur = null; window.removeEventListener('keydown', keys, true); window.removeEventListener('resize', resized); clearTimeout(resizing); root.remove(); root = null; document.dispatchEvent(new Event('pv-closed')); }
