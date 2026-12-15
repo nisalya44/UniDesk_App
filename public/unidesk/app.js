@@ -1,5 +1,5 @@
 import { createBackup, readBackup, validateState } from './backup.js';
-import { collectMarks, replaceMarks } from './viewer/annot-backup.js';
+import { collectPdfData, replacePdfData } from './viewer/study-backup.js';
 import { mountHeroFx } from './hero-fx.js';
 import { closeTop } from './close-top.js';
 import { windowAction } from './window-actions.js';
@@ -394,7 +394,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
   }
   // PDF markup lives outside the workspace state, so it is added only for backup and restore.
-  const backupSource=()=>({...captureWorkspace(),pdfMarks:collectMarks(localStorage)});
+  const backupSource=()=>({...captureWorkspace(),pdfMarks:collectPdfData(localStorage)});
   function exportData(deliver=null){
     const source=backupSource();
     sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runExport(ids,all,deliver)});
@@ -465,7 +465,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       }
       const {pdfMarks,...workspace}=merged;state=workspace;
       let marksFailed=false;
-      if(ids.includes('pdfMarks')&&Array.isArray(incoming.pdfMarks)){try{replaceMarks(localStorage,incoming.pdfMarks);}catch{marksFailed=true;}}
+      if(ids.includes('pdfMarks')&&Array.isArray(incoming.pdfMarks)){try{replacePdfData(localStorage,incoming.pdfMarks);}catch{marksFailed=true;}}
       if(everything)restoreWorkspaceView();
       if(ids.includes('planner')){Object.assign(timer,state.timerSettings||{},{running:false,deadline:0,lastTick:0,sessionId:null});timer.remaining=timer.focus*60;}
       if(ids.includes('exams'))syncTimetableExams();
