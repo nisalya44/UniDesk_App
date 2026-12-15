@@ -27,3 +27,10 @@
 .pv-count{min-width:90px;opacity:.8}
 .pv-text mark{background:#fc08;color:transparent;border-radius:2px}
 .pv-text mark.now{background:#ff8a00cc;outline:2px solid #ff8a00}
+.pv-marks{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.pv-mark{position:absolute}
+.pv-page{isolation:isolate}
+.pv-marks{mix-blend-mode:multiply}.pv[data-theme=dark] .pv-marks{mix-blend-mode:screen}
+.pv-menu{position:absolute;z-index:6;display:flex;gap:6px;padding:6px;border-radius:10px;background:#fff;color:#1c1e24;box-shadow:0 8px 28px #0006}
+.pv .pv-menu .pv-swatch{width:26px;height:26px;padding:0;border-radius:50%;border:1px solid #0003}
+.pv-mark.highlight{opacity:.75}.pv[data-theme=dark] .pv-mark.highlight{opacity:.4}
