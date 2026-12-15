@@ -75,7 +75,7 @@ test('the export is tab-separated with line breaks kept as <br>', () => {
 });
 
 test('cards travel in a backup with markup and notes, and old backups still restore', async () => {
-  const pdfMarks = [{ key: 'a.pdf:10', items: [], notes: [], cards: [card()] }];
+  const pdfMarks = [{ key: 'a.pdf:10', items: [], notes: [], cards: [card()], quiz: [] }];
   const blob = await createBackup({ modules: [], assignments: [], pdfMarks }, []);
   const { state } = await readBackup(await blob.arrayBuffer());
   const s = fake({ 'pv:keep': '1', 'pv-deck:old:1': JSON.stringify([card()]) });
