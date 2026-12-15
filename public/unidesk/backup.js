@@ -25,7 +25,7 @@ export async function createBackup(state, records, { sections = null, moduleRefs
   return new Blob([zipSync(entries, { level: 6 })], { type: 'application/zip' });
 }
 
-const LISTS = { modules: 'modules', assignments: 'assignments', notes: 'notes', files: 'files', media: 'media', events: 'calendar', countdowns: 'countdowns', exams: 'exams', sessions: 'planner', lessons: 'planner', studyTasks: 'planner', focusLog: 'planner', alarms: 'reminders', alertLog: 'reminders', audioTracks: 'reminders' };
+const LISTS = { modules: 'modules', assignments: 'assignments', notes: 'notes', files: 'files', media: 'media', events: 'calendar', countdowns: 'countdowns', exams: 'exams', sessions: 'planner', lessons: 'planner', studyTasks: 'planner', focusLog: 'planner', alarms: 'reminders', alertLog: 'reminders', audioTracks: 'reminders', pdfMarks: 'pdfMarks' };
 
 /** Shape check shared by zip and old JSON backups. sections = null means a full backup. */
 export function validateState(state, sections = null) {

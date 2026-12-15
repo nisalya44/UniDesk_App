@@ -6,7 +6,12 @@ const read = key => { try { return localStorage.getItem(key); } catch { return n
 
 export function createAnnotator({ root, main, tab, notify }) {
   let menu = null;
-  const history = t => t.annots ??= emptyHistory(parseMarks(read(PREFIX + t.key)));
+  // Reloads when the stored copy changed underneath us, for example after restoring a backup.
+  const history = t => {
+    const raw = read(PREFIX + t.key);
+    if (!t.annots || t.raw !== raw) { t.raw = raw; t.annots = emptyHistory(parseMarks(raw)); }
+    return t.annots;
+  };
   const lastColor = () => Object.hasOwn(COLORS, read(LAST)) ? read(LAST) : 'yellow';
 
   function commit(next) {
@@ -15,6 +20,7 @@ export function createAnnotator({ root, main, tab, notify }) {
     t.annots = next;
     try { localStorage.setItem(PREFIX + t.key, JSON.stringify(next.items)); }
     catch { notify('Could not save: browser storage is full'); }
+    t.raw = read(PREFIX + t.key);
     for (const el of main.children) paint(el);
     return true;
   }

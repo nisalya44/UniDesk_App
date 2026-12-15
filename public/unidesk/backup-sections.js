@@ -14,6 +14,7 @@ export const SECTIONS = [
   { id: 'exams', label: 'Exams & Results', hint: 'Results, exam timetable PDF, grading scale', keys: ['exams', 'examTimetable'], settings: ['gradeScale', 'examRem'] },
   { id: 'planner', label: 'Study Planner', hint: 'Sessions, lessons, tasks, focus log, goals', keys: ['sessions', 'lessons', 'studyTasks', 'focusLog', 'studyGoals', 'timerSettings'] },
   { id: 'reminders', label: 'Notifications & Reminders', hint: 'Reminders, sounds and alert history', keys: ['alarms', 'alertLog', 'audioTracks'], settings: ['alarm', 'alarmSnooze', 'alertFired', 'remSeen', 'remFired', 'reminders', 'notifSound', 'activity'] },
+  { id: 'pdfMarks', label: 'PDF highlights', hint: 'Highlights, underlines and strikethroughs', keys: ['pdfMarks'] },
   { id: 'settings', label: 'Appearance & settings', hint: 'Theme, background image, preferences', keys: [], settings: [] },
 ];
 export const SECTION_IDS = SECTIONS.map(s => s.id);

@@ -1,4 +1,5 @@
 import { createBackup, readBackup, validateState } from './backup.js';
+import { collectMarks, replaceMarks } from './viewer/annot-backup.js';
 import { mountHeroFx } from './hero-fx.js';
 import { closeTop } from './close-top.js';
 import { windowAction } from './window-actions.js';
@@ -392,12 +393,14 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     showModal(`<div class="modal bk-modal" role="alertdialog" aria-modal="true"><div class="modal-head"><h2><span class="bk-mark ${ok?'ok':'bad'}">${ok?'✓':'!'}</span>${esc(title)}</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><div class="modal-body"><p class="bk-intro">${esc(message)}</p>${groups.filter(g=>g[1].length).map(([name,list])=>`<h4 class="bk-group">${esc(name)}</h4><ul class="bk-result">${list.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')}</div><div class="modal-foot"><button class="button button-primary" data-close-modal>Done</button></div></div>`);
     $$('[data-close-modal]').forEach(b=>b.onclick=closeModal);
   }
+  // PDF markup lives outside the workspace state, so it is added only for backup and restore.
+  const backupSource=()=>({...captureWorkspace(),pdfMarks:collectMarks(localStorage)});
   function exportData(deliver=null){
-    const source=captureWorkspace();
+    const source=backupSource();
     sectionPicker({title:'Export backup',intro:'Everything is selected for a full backup. Untick anything you want to leave out.',source,available:SECTION_IDS,action:(n,all)=>all?'Export full backup':`Export ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runExport(ids,all,deliver)});
   }
   async function buildBackup(ids,all){
-      const full=captureWorkspace(),snapshot=all?full:pickSections(full,ids);
+      const full=backupSource(),snapshot=all?full:pickSections(full,ids);
       let records=cloudUser?[]:await allLocalBlobs();
       if(!all)records=selectRecords(full,records,ids);
       // Very large media stays on this PC only: the backup is zipped in memory and would not cope.
@@ -434,7 +437,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       if(file.name.toLowerCase().endsWith('.json')){const state=JSON.parse(await file.text());validateState(state);backup={state,records:null,sections:null,moduleRefs:[]};}
       else backup=await readBackup(await file.arrayBuffer());
       const available=availableSections(backup.state,backup.sections);
-      const complete=!backup.sections&&available.length===SECTION_IDS.length;
+      // Backups made before PDF markup existed are still complete ones.
+      const complete=!backup.sections&&SECTION_IDS.every(id=>id==='pdfMarks'||available.includes(id));
       sectionPicker({title:'Restore backup',intro:`Ticked sections are replaced by the backup. Unticked sections are not touched.${backup.records===null?' This older JSON backup has no uploaded files or background image.':''}`,source:backup.state,available,tags:true,action:(n,all)=>all&&complete?'Restore everything':`Restore ${n} section${n===1?'':'s'}`,onConfirm:(ids,all)=>runRestore(backup,ids,all&&complete)});
     }catch(error){backupResult(false,'Cannot open this backup',`${error.message||'The file could not be read.'} Your workspace was not changed.`);}
   }
@@ -449,22 +453,26 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     try{
       let merged,unlinked=0;
       if(everything){
-        merged={...initialState(),...incoming,files:incoming.files||[],profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
+        const {pdfMarks:_,...saved}=incoming;
+        merged={...initialState(),...saved,files:incoming.files||[],profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
         if(records!==null){if(!cloudUser)await replaceLocalBackup(merged,records);else await writeCloudBlobs(records);}
       }else{
         const result=mergeSections(captureWorkspace(),incoming,ids,{snapshot:records!==null,moduleRefs:backup.moduleRefs,defaults:initialState()});
-        merged=result.state;unlinked=result.unlinked;
+        const {pdfMarks:_,...rest}=result.state;merged=rest;unlinked=result.unlinked;
         const picked=records===null?[]:selectRecords(incoming,records,ids);
         if(!cloudUser){if(records!==null)await replaceLocalBackup(merged,picked,result.deleteIds.filter(id=>!picked.some(r=>r.id===id)));else localStorage.setItem(STORAGE_KEY,JSON.stringify(merged));}
         else await writeCloudBlobs(picked);
       }
-      state=merged;
+      const {pdfMarks,...workspace}=merged;state=workspace;
+      let marksFailed=false;
+      if(ids.includes('pdfMarks')&&Array.isArray(incoming.pdfMarks)){try{replaceMarks(localStorage,incoming.pdfMarks);}catch{marksFailed=true;}}
       if(everything)restoreWorkspaceView();
       if(ids.includes('planner')){Object.assign(timer,state.timerSettings||{},{running:false,deadline:0,lastTick:0,sessionId:null});timer.remaining=timer.focus*60;}
       if(ids.includes('exams'))syncTimetableExams();
       save();applyAppearance();applySidebar();await loadBgImage();render();
       notifyActivity('backups','Backup restored',everything?'Files and images included':`${ids.length} selected sections`,{key:'backup-restore'});
       const notes=[];
+      if(marksFailed)notes.push('PDF highlights could not be restored: browser storage is full. Your current highlights were kept.');
       if(records===null)notes.push('Attachments from this older backup must be added again.');
       if(unlinked)notes.push(`${unlinked} item${unlinked===1?' points':'s point'} to a module you do not have. Restore Modules from the same backup to reconnect.`);
       backupResult(true,'Restore complete',everything?'Your workspace now matches the backup.':'Only the sections you ticked were changed.',[['Restored',sectionLabels(ids)],['Left untouched',sectionLabels(SECTION_IDS.filter(id=>!ids.includes(id)))],['Please note',notes]]);
