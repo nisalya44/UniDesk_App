@@ -1,6 +1,6 @@
 import { clampZoom, clampPage, fitZoom, outputScale, VIEWS, viewOf, spreadStart } from './rules.js';
 import { propRows } from './props.js';
-import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory } from './search-rules.js';
+import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory, batches, READ_AHEAD } from './search-rules.js';
 import { windowAction, reveal } from '../window-actions.js';
 import { createAnnotator, isDark } from './annot.js';
 import { createDrawer } from './draw.js';
@@ -293,13 +293,16 @@ function paintHits(text, n) {
 function repaint() { for (const el of $('.pv-main').children) { const text = el.querySelector('.pv-text'); if (text) paintHits(text, +el.dataset.n); } }
 
 async function pageText(tab, n) {
-  tab.texts ??= new Map();
-  if (!tab.texts.has(n)) {
-    let items = (await (await tab.doc.getPage(n)).getTextContent()).items.map(i => i.str).filter(Boolean);
+  tab.texts ??= new Map(); tab.reading ??= new Map();
+  if (tab.texts.has(n)) return tab.texts.get(n);
+  if (!tab.reading.has(n)) tab.reading.set(n, (async () => {
+    const page = await tab.doc.getPage(n);
+    let items = (await page.getTextContent()).items.map(i => i.str).filter(Boolean);
+    page.cleanup?.(); // lets pdf.js free this page's memory while we scan a big book
     if (!items.some(s => /[\p{L}\p{N}]/u.test(s))) { const rec = await ocr.page(tab, n); if (rec?.lines.length) items = rec.lines.map(l => l.t); } // scanned page: use the OCR text
-    tab.texts.set(n, items);
-  }
-  return tab.texts.get(n);
+    tab.texts.set(n, items); return items;
+  })().finally(() => tab.reading.delete(n)));
+  return tab.reading.get(n);
 }
 
 async function runSearch(dir = 1) {
@@ -313,13 +316,15 @@ async function runSearch(dir = 1) {
   refreshHistory();
   const pages = scope === 'page' ? [tab.page] : Array.from({ length: total }, (_, i) => i + 1);
   $('.pv-count').textContent = 'Searching…';
-  for (const n of pages) {
-    let items;
-    try { items = await pageText(tab, n); } catch { continue; } // an unreadable page is skipped, not fatal
+  for (const group of batches(pages, READ_AHEAD)) { // a few pages at a time: much faster than one by one, still light
+    const texts = await Promise.all(group.map(n => pageText(tab, n).catch(() => null))); // an unreadable page is skipped, not fatal
     if (S.ticket !== ticket || cur !== tab) return;
-    const count = items.reduce((sum, str) => sum + countMatches(str, S.matcher), 0);
-    if (count) { S.rows.push({ page: n, count }); S.total += count; }
-    if (n % 25 === 0 && total > 25) $('.pv-count').textContent = `Searching ${n} of ${total} pages…`;
+    group.forEach((n, i) => {
+      const count = texts[i] ? texts[i].reduce((sum, str) => sum + countMatches(str, S.matcher), 0) : 0;
+      if (count) { S.rows.push({ page: n, count }); S.total += count; }
+    });
+    const done = group[group.length - 1];
+    if (total > 25) $('.pv-count').textContent = `Searching ${done} of ${total} pages… ${S.total ? S.total + ' found' : ''}`.trim();
   }
   S.done = true;
   if (!S.total) { $('.pv-count').textContent = 'No matches'; return repaint(); }

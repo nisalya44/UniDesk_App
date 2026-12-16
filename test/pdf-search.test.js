@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory } from '../public/unidesk/viewer/search-rules.js';
+import { makeMatcher, countMatches, splitMatches, locate, startIndex, addHistory, batches, READ_AHEAD } from '../public/unidesk/viewer/search-rules.js';
 
 test('empty queries give no matcher', () => { assert.equal(makeMatcher('  '), null); assert.equal(makeMatcher(undefined), null); assert.equal(countMatches('abc', null), 0); });
 test('case matters only when asked', () => {
@@ -32,4 +32,14 @@ test('history keeps the newest first without repeats', () => {
   assert.deepEqual(addHistory(['b', 'a'], ' a '), ['a', 'b']);
   assert.deepEqual(addHistory(['b'], ''), ['b']);
   assert.equal(addHistory(Array.from({ length: 12 }, (_, i) => 'q' + i), 'new').length, 12);
+});
+
+test('batches keep the order and cover every page', () => {
+  const pages = Array.from({ length: 14 }, (_, i) => i + 1);
+  const groups = batches(pages, 6);
+  assert.deepEqual(groups.map(g => g.length), [6, 6, 2]);
+  assert.deepEqual(groups.flat(), pages);
+  assert.deepEqual(batches([], 6), []);
+  assert.deepEqual(batches([1, 2, 3], 0), [[1], [2], [3]]);
+  assert.ok(READ_AHEAD >= 2 && READ_AHEAD <= 10);
 });

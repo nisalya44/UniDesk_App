@@ -39,3 +39,12 @@ export function addHistory(list, query, max = 12) {
   const q = String(query ?? '').trim();
   return q ? [q, ...list.filter(x => x !== q)].slice(0, max) : list;
 }
+
+/** How many pages are read at once while searching. Small on purpose, so the viewer never stalls. */
+export const READ_AHEAD = 6;
+/** Cuts a list into consecutive groups of `size` (at least 1), keeping the order. */
+export function batches(list, size = READ_AHEAD) {
+  const n = Math.max(1, Math.floor(size) || 1), out = [];
+  for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n));
+  return out;
+}
