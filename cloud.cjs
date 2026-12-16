@@ -10,9 +10,10 @@ const FILES = 'https://www.googleapis.com/drive/v3/files';
 
 function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalThis.fetch, timeout = 180000 }) {
   let access = null, connecting = false;
+  const BAD_CLIENT = 'That file is not a Google sign-in file of type "Desktop app". In Google Cloud Console open APIs & Services > Credentials, create an OAuth client ID of type "Desktop app", then download its JSON.';
   const parseClient = json => {
-    const c = JSON.parse(json).installed;
-    if (!c?.client_id || !c?.client_secret) throw new Error('Choose the JSON of an OAuth client of type "Desktop app".');
+    let c; try { c = JSON.parse(json).installed; } catch { throw new Error(BAD_CLIENT); }
+    if (!c?.client_id || !c?.client_secret) throw new Error(BAD_CLIENT);
     return { client_id: c.client_id, client_secret: c.client_secret };
   };
   // google-client.json shipped with the app lets every user connect in one click.

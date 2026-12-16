@@ -22,6 +22,7 @@ test('PKCE sign-in saves only encrypted data; disconnect removes it', async () =
   const openExternal = async url => { const q = new URL(url).searchParams; assert.equal(q.get('code_challenge_method'), 'S256'); await fetch(`${q.get('redirect_uri')}/?code=abc&state=${q.get('state')}`); };
   const drive = createDrive({ file, safeStorage, openExternal, fetch: fake });
   assert.throws(() => drive.setup('{"web":{}}'), /Desktop app/);
+  assert.throws(() => drive.setup('not json at all'), /Desktop app/); // a wrong file gives the same friendly hint, not a raw parse error
   drive.setup('{"installed":{"client_id":"id","client_secret":"cs"}}');
   await drive.connect();
   assert.match(sent[0], /code_verifier=/);

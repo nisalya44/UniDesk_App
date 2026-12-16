@@ -37,33 +37,14 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   const todayISO = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const years = ['First Year','Second Year','Third Year','Fourth Year'];
   const yearColors = ['#7d98ff','#55c8cb','#a78cff','#e8ad70'];
-  const seedModules = [
-    ['Computer Organization and Architecture','',1,1,'#7d98ff','▣'],
-    ['Ethical Conduct of Learners','ISC 1071',1,1,'#e6a86b','✧',{nonGpa:true}],
-    ['Communication Skills I (English)','ISC 1062',1,1,'#74a6d9','Aa',{credits:2}],
-    ['Intensive English (FOT)','',1,1,'#64c9c2','Aa',{additional:true}],
-    ['Intensive Maths (FOT)','',1,1,'#a18af0','∑',{additional:true}],
-    ['Mathematics 01','ISC 1013',1,1,'#8b9dff','∑'],
-    ['Physics for Technology','ISC 1033',1,1,'#59c5d2','⚛'],
-    ['Programming','IIC 1053',1,1,'#75a0ff','</>'],
-    ['Software Engineering','IIC 1042',1,1,'#a88bff','⌘'],
-    ['Statistics','ISC 1022',1,1,'#e3ad72','▥'],
-    ['Object Oriented Analysis and De...','IC1113',1,2,'#a78cff','◈'],
-    ['Database Systems','IIC1123',1,2,'#59c9c0','▤'],
-    ['Object Oriented Programming','IIC1153',1,2,'#7b9aff','{}'],
-    ['Mathematics II','ISC1092',1,2,'#a18af0','∑'],
-    ['Statistical Methods','ISC1102',1,2,'#e3ad72','▥'],
-    ['Personality Development','ISC1131',1,2,'#63caa5','✦',{nonGpa:true}],
-    ['Communication Skills II (English)','ISC1142',1,2,'#74a6d9','Aa']
-  ].map(([name,code,year,semester,color,icon,extra])=>({id:uid(),name,code,year,semester,color,icon,description:'',archived:false,createdAt:new Date().toISOString(),...(extra||{})}));
-  const initialState = () => ({version:1,profile:{name:'Nisalya',degree:'BICT',university:'University of Sri Jayewardenepura',faculty:'Faculty of Technology'},modules:seedModules,assignments:[],notes:[],files:[],media:[],events:[],exams:[],sessions:[],countdowns:[],lessons:[],studyTasks:[],focusLog:[],studyGoals:{daily:60,weekly:300,monthly:1200},examTimetable:null,alarms:[],alertLog:[],settings:{theme:'dark',weekStartsMonday:true,gradeScale:{}}});
+  const initialState = () => ({version:1,flags:{commSkills1:true},profile:{name:'Student',degree:'',university:'',faculty:''},modules:[],assignments:[],notes:[],files:[],media:[],events:[],exams:[],sessions:[],countdowns:[],lessons:[],studyTasks:[],focusLog:[],studyGoals:{daily:60,weekly:300,monthly:1200},examTimetable:null,alarms:[],alertLog:[],settings:{theme:'dark',weekStartsMonday:true,gradeScale:{}}});
   // v-gpa: older saved workspaces get the module that the official semester-1 sheet lists but the seed list lacked
   // (Communication Skills I = ISC 1062 "English", 2 credits), and the two pre-university Intensive modules are marked additional.
   function migrateModules(st){if(!st||!Array.isArray(st.modules))return;st.flags=st.flags||{};
     st.modules.forEach(m=>{if(/^intensive (english|maths)/i.test(m.name||'')&&m.additional===undefined)m.additional=true;});
     if(!st.flags.commSkills1&&!st.modules.some(m=>String(m.code||'').replace(/\s/g,'').toUpperCase()==='ISC1062')){st.modules.push({id:uid(),name:'Communication Skills I (English)',code:'ISC 1062',credits:2,year:1,semester:1,color:'#74a6d9',icon:'Aa',description:'',archived:false,createdAt:new Date().toISOString()});}
     st.flags.commSkills1=true;}
-  function loadState(){try{const raw=localStorage.getItem(STORAGE_KEY);if(!raw)return initialState();const parsed=JSON.parse(raw);migrateModules(parsed);return {...initialState(),...parsed,profile:{...initialState().profile,...parsed.profile},settings:{...initialState().settings,...parsed.settings,gradeScale:{...(parsed.settings?.gradeScale||{})}}};}catch(e){console.warn('Could not read UniDesk data',e);return initialState();}}
+  function loadState(){try{const raw=localStorage.getItem(STORAGE_KEY);if(!raw)return {...initialState(),welcomePending:true};const parsed=JSON.parse(raw);migrateModules(parsed);return {...initialState(),...parsed,profile:{...initialState().profile,...parsed.profile},settings:{...initialState().settings,...parsed.settings,gradeScale:{...(parsed.settings?.gradeScale||{})}}};}catch(e){console.warn('Could not read UniDesk data',e);return initialState();}}
   let state=loadState();
   let examTab = 'Results';   // v8: open tab of the Exams page ('Results' | 'Timetable'); saved with the workspace view
   let page='overview', currentModuleId=null, moduleTab='Overview', assignmentFilter='All', noteQuery='', fileFilter='All', selectedMonth=new Date(), selectedCalendarDate=todayISO(), sidebarOpen=false;
@@ -489,7 +470,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     try{
       const s=await driveApi.status();
       const button=(id,label,kind='secondary')=>`<button class="button button-${kind}" id="${id}">${label}</button>`;
-      box.innerHTML=`<div class="setting-actions">${s.connected?button('driveBackup','Back up to Drive','primary')+button('driveRestore','Restore from Drive'):s.configured?button('driveConnect','Connect Google Drive','primary'):button('driveSetup','Add Google client file','primary')+'<input type="file" id="driveClient" accept=".json" hidden>'}${s.connected||(s.configured&&!s.builtin)?button('driveOff',s.connected?'Disconnect':'Remove setup','quiet'):''}</div>`;
+      const intro=s.connected||s.configured?'':'<p class="form-help">Optional. To save backups to your own Google Drive, add a Google “Desktop app” sign-in file (made free in Google Cloud Console: APIs &amp; Services → Credentials → Create OAuth client ID → Desktop app → Download JSON). Not needed for anything else, and “Back up to a file” above always works.</p>';
+      box.innerHTML=intro+`<div class="setting-actions">${s.connected?button('driveBackup','Back up to Drive','primary')+button('driveRestore','Restore from Drive'):s.configured?button('driveConnect','Connect Google Drive','primary'):button('driveSetup','Add Google client file','primary')+'<input type="file" id="driveClient" accept=".json" hidden>'}${s.connected||(s.configured&&!s.builtin)?button('driveOff',s.connected?'Disconnect':'Remove setup','quiet'):''}</div>`;
       const on=(id,fn)=>{const b=$('#'+id,box);if(b)b.onclick=async()=>{b.disabled=true;try{await fn();}catch(error){fail(error);}b.disabled=false;};};
       on('driveSetup',()=>$('#driveClient').click());
       if($('#driveClient'))$('#driveClient').onchange=async e=>{try{await driveApi.setup(await e.target.files[0].text());bindDrive();}catch(error){fail(error);}};
@@ -2818,6 +2800,17 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   const requested=new URLSearchParams(location.search).get('page');if(requested){if(requested.startsWith('module/')){page='module';currentModuleId=requested.slice(7);}else page=requested;}
   undoInit();
   render();
+  // First run only: a brand-new install asks for name, degree and university (skippable). Existing users never see it.
+  function maybeWelcome(){
+    if(!state.welcomePending)return;
+    if(state.modules.length||state.profile.name!=='Student'){delete state.welcomePending;save();return;}
+    const done=()=>{delete state.welcomePending;save();};
+    showModal(`<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>Welcome to UniDesk 👋</h2><button class="icon-btn" data-close-modal aria-label="Close">×</button></div><form id="welcomeForm" class="form-grid"><div class="form-field full"><p class="form-help">Tell us a little about you. You can change this any time in Settings. Everything stays on this computer.</p></div><div class="form-field full"><label>Your name</label><input name="name" maxlength="60" placeholder="e.g. Alex" required></div><div class="form-field"><label>Degree</label><input name="degree" maxlength="80" placeholder="optional"></div><div class="form-field"><label>Faculty</label><input name="faculty" maxlength="80" placeholder="optional"></div><div class="form-field full"><label>University</label><input name="university" maxlength="80" placeholder="optional"></div><div class="form-field full"><button class="button button-primary">Get started</button> <button type="button" class="button button-quiet" id="welcomeSkip">Skip for now</button></div></form></div>`);
+    $('#welcomeForm').onsubmit=e=>{e.preventDefault();const fd=Object.fromEntries(new FormData(e.currentTarget).entries());Object.keys(fd).forEach(k=>fd[k]=String(fd[k]).trim());if(!fd.name)fd.name='Student';state.profile={...state.profile,...fd};done();closeModal();render();};
+    $('#welcomeSkip').onclick=()=>{done();closeModal();};
+    $$('[data-close-modal]').forEach(b=>b.onclick=()=>{done();closeModal();});
+  }
+  maybeWelcome();
   // Pinned PDFs: offered on start and whenever the PDF viewer is closed.
   const offerPinned=(auto=false)=>showPinned(document,{storage:localStorage,files:()=>state.files,getBlob:id=>getBlob(id),openPdf:async(blob,name,ref)=>(await import('./viewer/viewer.js')).openPdf(blob,name,ref),auto});
   setTimeout(()=>offerPinned(getPf().restoreAuto===true),900);document.addEventListener('pv-closed',()=>setTimeout(()=>offerPinned(false),0));
