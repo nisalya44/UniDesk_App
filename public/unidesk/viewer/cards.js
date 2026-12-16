@@ -131,6 +131,20 @@ export function createCards({ root, main, tab, go, notify, download }) {
   }
 
   return {
+    /** Adds ready-made cards ({ page, front, back }) and returns how many fit. Redraws only when the cards panel is open. */
+    addMany(items) {
+      const t = tab(), before = cards(t);
+      let next = before;
+      for (const c of items) next = addCard(next, makeCard({ page: Math.min(Math.max(1, c.page | 0), t.doc.numPages), front: c.front, back: c.back }));
+      const added = next.length - before.length;
+      if (added) {
+        t.deck = next;
+        try { localStorage.setItem(PREFIX + t.key, JSON.stringify(next)); } catch { notify('Could not save cards: browser storage is full'); }
+        t.deckRaw = read(PREFIX + t.key);
+        if (side && !side.hidden && side.dataset.kind === 'cards') render();
+      }
+      return added;
+    },
     /** Fills the given side panel. */
     show(target) { side = target; render(); },
     /** A different PDF is shown: drop the half-written card, the undo and any review. */

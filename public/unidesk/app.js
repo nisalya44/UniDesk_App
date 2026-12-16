@@ -596,6 +596,33 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span>`;}
   }
 
+  // ---- AI assistant (Gemini). The key is encrypted by the desktop app and is never read back into the page.
+  const aiApi=window.parent.unideskAi||window.unideskAi;
+  async function bindAi(){
+    const box=$('#aiBox');if(!box)return;
+    if(!aiApi){box.innerHTML='<span class="form-help">Available in the installed desktop app only.</span>';return;}
+    try{
+      const s=await aiApi.status();
+      box.innerHTML=`<p class="form-help">Adds ✨ AI to the PDF viewer: explain, summarise, ask questions and make flashcards. <b>Only the text you select or the page you are on is sent to Google</b> when you press a button. Nothing is sent while this is off. Get a free key at aistudio.google.com (Get API key). The free tier has limits and Google's own data terms apply.</p>
+      <label class="auto-on"><input type="checkbox" id="aiOn" ${s.enabled?'checked':''} ${s.hasKey?'':'disabled'}> Turn on the AI assistant</label>
+      <div class="row-btns" style="margin-top:12px;flex-wrap:wrap"><input type="password" class="filter-input" id="aiKey" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" aria-label="Gemini API key" placeholder="${s.hasKey?'Key saved. Paste a new one to replace it':'Paste your Gemini API key'}"><button class="button button-primary" id="aiSave">Save key</button>${s.hasKey?'<button class="button button-quiet" id="aiRemove">Remove key</button>':''}</div>
+      <div class="row-btns" style="margin-top:12px;flex-wrap:wrap"><select id="aiModel" class="filter-input" aria-label="Model"><option value="">Automatic (newest Flash)</option>${s.model?`<option value="${esc(s.model)}" selected>${esc(s.model)}</option>`:''}</select><button class="button button-secondary" id="aiRefresh" ${s.hasKey?'':'disabled'}>Refresh models</button><button class="button button-secondary" id="aiTest" ${s.hasKey?'':'disabled'}>Test connection</button></div>
+      <p class="form-help" id="aiMsg" aria-live="polite">${s.encryption?(s.hasKey?'Key saved (encrypted with Windows).':'No key saved yet.'):'Windows encryption is unavailable, so a key cannot be saved.'}</p>`;
+      const msg=t=>{const m=$('#aiMsg');if(m)m.textContent=t;};
+      const guard=fn=>async e=>{const b=e.currentTarget;b.disabled=true;try{await fn();}catch(error){msg(error.message);toast(error.message);}b.disabled=false;};
+      $('#aiOn').onchange=async e=>{e.target.disabled=true;try{await aiApi.setEnabled(e.target.checked);}catch(error){toast(error.message);}bindAi();};
+      $('#aiSave').onclick=guard(async()=>{const k=$('#aiKey').value;await aiApi.setKey(k);$('#aiKey').value='';toast('Key saved');bindAi();});
+      const rm=$('#aiRemove');if(rm)rm.onclick=guard(async()=>{await aiApi.clearKey();toast('Key removed');bindAi();});
+      $('#aiModel').onchange=guard(async()=>{await aiApi.setModel($('#aiModel').value);msg('Model saved.');});
+      $('#aiRefresh').onclick=guard(async()=>{
+        msg('Loading models…');const list=await aiApi.models(),cur=$('#aiModel').value;
+        $('#aiModel').innerHTML=`<option value="">Automatic (newest Flash)</option>${list.map(m=>`<option value="${esc(m.name)}" ${m.name===cur?'selected':''}>${esc(m.label)}</option>`).join('')}`;
+        msg(`${list.length} model${list.length===1?'':'s'} found.`);
+      });
+      $('#aiTest').onclick=guard(async()=>{msg('Testing…');const r=await aiApi.test();msg(`Works ✔ using ${r.model}.`);toast('AI connection works');});
+    }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span>`;}
+  }
+
   // Header interactions
   $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
   $('#collapseYears').onclick=()=>{if(openedYears.size){openedYears.clear();openedSemesters.clear();}else{years.forEach((_,i)=>openedYears.add(String(i+1)));[1,2,3,4].forEach(y=>[1,2].forEach(s=>openedSemesters.add(`${y}-${s}`)));}renderTree();};
@@ -861,6 +888,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
       <section class="st-card wide"><h3>Windows startup</h3><div id="startupBox"></div></section>
       <section class="st-card wide"><h3>PDF viewer</h3>${sw('restoreAuto','Reopen my PDFs automatically','When UniDesk starts, bring back the PDFs that were open last time and your pinned ones. Off: a button offers it instead.',P.restoreAuto)}</section>
+      <section class="st-card wide"><h3>AI assistant (Gemini)</h3><div id="aiBox"></div></section>
       <section class="st-card wide"><h3>Background mode</h3><div id="trayBox"></div></section>
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
     }else{
@@ -876,7 +904,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
   function bindSettings(){
     const R=$('#pageContent');
-    bindStartup();bindTray();
+    bindStartup();bindTray();bindAi();
     $$('[data-st-tab]',R).forEach(b=>b.onclick=()=>{settingsTab=b.dataset.stTab;render();});
     $$('[data-ap-mode]',R).forEach(b=>b.onclick=()=>{setAp({mode:b.dataset.apMode},{rerender:true});if(b.dataset.apMode!=='auto')state.settings.theme=b.dataset.apMode;save();});
     $$('[data-ap-accent]',R).forEach(b=>b.onclick=()=>setAp({accent:b.dataset.apAccent||null},{rerender:true}));

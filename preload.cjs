@@ -20,6 +20,13 @@ contextBridge.exposeInMainWorld('unideskBackground', Object.fromEntries(['status
   return reply.value;
 }])));
 
+// The AI key is only ever sent in, never read back: status() says whether one is saved.
+contextBridge.exposeInMainWorld('unideskAi', Object.fromEntries(['status', 'setKey', 'clearKey', 'setEnabled', 'setModel', 'models', 'test', 'ask'].map(action => [action, async arg => {
+  const reply = await ipcRenderer.invoke('ai', action, arg);
+  if (reply.error) throw new Error(reply.error);
+  return reply.value;
+}])));
+
 contextBridge.exposeInMainWorld('unideskFiles', {
   open: async (name, data) => {
     const reply = await ipcRenderer.invoke('files:open', name, data);

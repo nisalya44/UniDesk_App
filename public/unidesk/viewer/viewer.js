@@ -6,6 +6,7 @@ import { createAnnotator, isDark } from './annot.js';
 import { createDrawer } from './draw.js';
 import { createStudy } from './study.js';
 import { createCards } from './cards.js';
+import { createAi } from './ai.js';
 import { createQuiz } from './quiz.js';
 import { createReader } from './read.js';
 import { createOcr } from './ocr.js';
@@ -15,7 +16,7 @@ import { saveSession, clearSession } from './session-rules.js';
 import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, quiz, reader, ocr, present, printer, manager;
+let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, ai, quiz, reader, ocr, present, printer, manager;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
@@ -32,7 +33,7 @@ function shell() {
   root.innerHTML = `<div class="pv-bar pv-tabs"></div><div class="pv-bar">${b('open', 'Open', 'Open (Ctrl+O)')}${b('side', '☰', 'Thumbnails')}${b('toc', 'Contents', 'Outline and bookmarks')}${b('prev', '‹', 'Previous page (PageUp)')}
   <input type="number" class="pv-num" aria-label="Page" min="1"><span class="pv-total"></span>${b('next', '›', 'Next page (PageDown)')}${b('out', '−', 'Zoom out (Ctrl -)')}<input type="number" class="pv-zoom" aria-label="Zoom percent">${b('in', '+', 'Zoom in (Ctrl +)')}
   ${b('page', 'Fit page', 'Ctrl+0')}${b('width', 'Fit width', 'Ctrl+2')}<select class="pv-view" aria-label="View mode">${Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>${b('two', '2-up', 'Two pages')}${b('rot', '⟳', 'Rotate (R)')}${b('mark', '🔖', 'Bookmark (Ctrl+D)')}
-  ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('study', '📚 Notes', 'Study notes for this PDF')}${b('cards', '🃏 Cards', 'Flashcards for this PDF')}${b('quiz', '❓ Quiz', 'Multiple-choice quiz from your flashcards')}${b('ocr', '👁️ OCR', 'Read scanned pages so they can be selected and searched')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
+  ${b('draw', '✏️ Draw', 'Pen, shapes and notes')}${b('notes', 'Annotations', 'Annotation list')}${b('study', '📚 Notes', 'Study notes for this PDF')}${b('cards', '🃏 Cards', 'Flashcards for this PDF')}${b('quiz', '❓ Quiz', 'Multiple-choice quiz from your flashcards')}${b('ai', '✨ AI', 'Ask AI: explain, summarise, make flashcards')}${b('ocr', '👁️ OCR', 'Read scanned pages so they can be selected and searched')}${b('undo', '↶', 'Undo markup (Ctrl+Z)')}${b('redo', '↷', 'Redo markup (Ctrl+Y)')}${b('find', '🔍', 'Find (Ctrl+F)')}<span class="pv-hits" aria-live="polite"></span>
   <select class="pv-theme" aria-label="Reading theme"><option>light</option><option>dark</option><option>sepia</option></select>${b('speak', '🔊', 'Read aloud: voice, speed, pause')}${b('pages', 'Pages', 'Reorder, rotate, delete, extract and merge pages')}${b('present', '🖥️ Present', 'Presentation mode: full screen, one page at a time (Ctrl+Shift+P)')}${b('print', '🖨️', 'Print (Ctrl+P)')}${b('info', 'ⓘ', 'Document properties')}${b('copy', 'Save copy', 'Ctrl+S')}${b('export', 'Export with marks', 'Save a copy that includes your highlights, drawings and notes')}${b('min', '–', 'Minimize')}${b('restore', '❐', 'Restore down')}${b('full', '⛶', 'Fullscreen (F11)')}${b('close', '✕', 'Close viewer')}</div>
   <div class="pv-bar pv-search" role="search" hidden><input type="search" class="pv-find" list="pv-history" placeholder="Find in document" aria-label="Find in document"><datalist id="pv-history"></datalist>${b('sprev', '↑', 'Previous match (Shift+Enter)')}${b('snext', '↓', 'Next match (Enter)')}<span class="pv-count" aria-live="polite"></span>${b('scase', 'Aa', 'Match case')}${b('sword', 'W', 'Whole word only')}<select class="pv-scope" aria-label="Search scope"><option value="all">All pages</option><option value="page">This page</option></select>${b('sclear', 'Clear', 'Clear search')}${b('sclose', '✕', 'Close search (Esc)')}</div>
   <div class="pv-body"><nav class="pv-side" hidden></nav><main class="pv-main" tabindex="0"></main></div><footer class="pv-status" aria-label="Status"><span class="pv-st-page"></span><span class="pv-st-zoom"></span><span class="pv-st-view"></span><span class="pv-st-read"></span></footer><input type="file" accept="application/pdf" multiple hidden>`;
@@ -40,6 +41,7 @@ function shell() {
   marker = createAnnotator({ root, main: $('.pv-main'), tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: () => { drawer?.refresh(); const s = $('.pv-side'); if (!s.hidden && s.dataset.kind === 'notes') drawer.list(s); } });
   study = createStudy({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, download: (blob, name) => download(blob, name) });
   cards = createCards({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, download: (blob, name) => download(blob, name) });
+  ai = createAi({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, pageText: (t, n) => pageText(t, n), addCards: items => cards.addMany(items) });
   quiz = createQuiz({ tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   reader = createReader({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   ocr = createOcr({ tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: ocrChanged });
@@ -103,10 +105,10 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
+  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); ai.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs(); remember();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
-  await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
+  await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ai' ? ai.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
 }
 
 /** Placeholders for every page; only pages near the screen get a canvas. */
@@ -363,6 +365,7 @@ async function act(a) {
   if (a === 'present') return present.start();
   if (a === 'print') return printer.open();
   if (a === 'ocr') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) ocr.show(s); return layout(); }
+  if (a === 'ai') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) ai.show(s); return layout(); }
   if (a === 'quiz') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) quiz.show(s); return layout(); }
   if (a === 'cards') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) cards.show(s); return layout(); }
   if (a === 'study') { const s = $('.pv-side'); s.hidden = !s.hidden && s.dataset.kind === a; s.dataset.kind = a; if (!s.hidden) study.show(s); return layout(); }

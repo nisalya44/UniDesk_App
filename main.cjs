@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, shell, session, ipcMain, safeStorage } = req
 const { createDrive } = require('./cloud.cjs');
 const { createStartup } = require('./startup.cjs');
 const { createBackground } = require('./tray.cjs');
+const { createGemini } = require('./gemini.cjs');
 const { createOpener } = require('./open-files.cjs');
 const { createCloseGuard } = require('./close-guard.cjs');
 const { createWindowGuard } = require('./window-guard.cjs');
@@ -92,6 +93,14 @@ else {
       try {
         if (new URL(event.senderFrame.url).origin !== ORIGIN || !['status', 'set'].includes(action)) throw new Error('Request blocked.');
         return { value: background[action](on) };
+      } catch (error) { return { error: error.message }; }
+    });
+    const gemini = createGemini({ file: path.join(app.getPath('userData'), 'ai-settings.json'), keyFile: path.join(app.getPath('userData'), 'gemini-key.bin'), safeStorage });
+    const AI_ACTIONS = ['status', 'setKey', 'clearKey', 'setEnabled', 'setModel', 'models', 'test', 'ask'];
+    ipcMain.handle('ai', async (event, action, arg) => {
+      try {
+        if (new URL(event.senderFrame.url).origin !== ORIGIN || !AI_ACTIONS.includes(action)) throw new Error('Request blocked.');
+        return { value: await gemini[action](arg) };
       } catch (error) { return { error: error.message }; }
     });
     const opener = createOpener({ dir: path.join(app.getPath('temp'), 'UniDesk-open'), shell });
