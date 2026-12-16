@@ -7,6 +7,8 @@ import { createDrawer } from './draw.js';
 import { createStudy } from './study.js';
 import { createCards } from './cards.js';
 import { createAi } from './ai.js';
+import { createBookmarks } from './bookmarks.js';
+import { parseMarks, toStored, markAt } from './marks-rules.js';
 import { KEYS_KEY, TOOLBAR_ACTIONS, bindings, comboOf, worksWhileTyping } from './shortcuts-rules.js';
 import { createQuiz } from './quiz.js';
 import { createReader } from './read.js';
@@ -17,12 +19,12 @@ import { saveSession, clearSession } from './session-rules.js';
 import { openPageManager } from './pages.js';
 import { loadPins, savePins, isPinned, togglePin } from './pins.js';
 
-let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, ai, quiz, reader, ocr, present, printer, manager;
+let root, lib, tabs = [], cur, observer, marker, drawer, study, cards, ai, bookmarks, quiz, reader, ocr, present, printer, manager;
 const blank = () => ({ key: '', tab: null, matcher: null, rows: [], total: 0, idx: -1, at: null, done: false, ticket: null, scrollOnDraw: null });
 let S = blank(); // the current search
 const $ = s => root.querySelector(s);
 const memory = key => { try { return JSON.parse(localStorage.getItem('pv:' + key)) || {}; } catch { return {}; } };
-const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.key, JSON.stringify({ page: cur.page, zoom: cur.zoom, mode: cur.mode, rot: cur.rot, marks: cur.marks, view: cur.view })); } catch {} };
+const save = () => { if (!cur) return; try { localStorage.setItem('pv:' + cur.key, JSON.stringify({ page: cur.page, zoom: cur.zoom, mode: cur.mode, rot: cur.rot, marks: toStored(cur.marks), view: cur.view })); } catch {} };
 
 function shell() {
   const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./viewer.css', import.meta.url).href });
@@ -42,6 +44,7 @@ function shell() {
   marker = createAnnotator({ root, main: $('.pv-main'), tab: () => cur, notify: text => { $('.pv-hits').textContent = text; }, changed: () => { drawer?.refresh(); const s = $('.pv-side'); if (!s.hidden && s.dataset.kind === 'notes') drawer.list(s); } });
   study = createStudy({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, download: (blob, name) => download(blob, name) });
   cards = createCards({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, download: (blob, name) => download(blob, name) });
+  bookmarks = createBookmarks({ tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, changed: () => { save(); status(); const s = $('.pv-side'); if (!s.hidden && s.dataset.kind === 'toc') contents(); } });
   ai = createAi({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; }, pageText: (t, n) => pageText(t, n), addCards: items => cards.addMany(items) });
   quiz = createQuiz({ tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
   reader = createReader({ root, main: $('.pv-main'), tab: () => cur, go: n => go(n), notify: text => { $('.pv-hits').textContent = text; } });
@@ -79,7 +82,7 @@ export async function openPdf(blob, name, ref) {
     let locked = false;
     task.onPassword = (retry, reason) => { locked = true; askPassword(task, retry, reason); };
     const doc = await task.promise, m = memory(key);
-    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: m.marks || [], two: false, ref, locked, view: viewOf(m.view) };
+    const tab = { key, name, blob, doc, task, page: clampPage(m.page, doc.numPages), zoom: m.zoom || 1, mode: m.mode || 'width', rot: m.rot || 0, marks: parseMarks(m.marks, doc.numPages), two: false, ref, locked, view: viewOf(m.view) };
     tabs.push(tab); await show(tab);
   } catch (err) { alert(`Could not open ${name}: ${err.message}`); if (!tabs.length) close(); }
 }
@@ -106,7 +109,7 @@ function paintTabs() {
 function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { id: tab.ref, name: tab.name })); paintTabs(); }
 
 async function show(tab) {
-  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); ai.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
+  cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); ai.reset(); bookmarks.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
   paintTabs(); remember(); retitle();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ai' ? ai.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
@@ -171,7 +174,7 @@ const stepSize = () => cur.view === 'single' && cur.two ? 2 : 1;
 function status() {
   if (!root || !cur) return;
   const set = (selector, text) => { const el = $(selector); if (el) el.textContent = text; };
-  set('.pv-st-page', `Page ${cur.page} of ${cur.doc.numPages}`); set('.pv-st-zoom', Math.round((cur.scale || cur.zoom) * 100) + '%');
+  const bm = markAt(cur.marks, cur.page); set('.pv-st-page', `Page ${cur.page} of ${cur.doc.numPages}${bm ? ` · 🔖 ${bm.name || 'bookmarked'}` : ''}`); set('.pv-st-zoom', Math.round((cur.scale || cur.zoom) * 100) + '%');
   set('.pv-st-view', VIEWS[cur.view] + (cur.two && cur.view !== 'horizontal' ? ' · 2-up' : '') + (cur.rot ? ` · ${cur.rot}°` : ''));
   set('.pv-st-read', `At ${Math.round(cur.page / cur.doc.numPages * 100)}%`);
 }
@@ -346,13 +349,20 @@ function thumbs() {
 }
 
 async function contents() {
-  const tab = cur, side = $('.pv-side'), outline = await tab.doc.getOutline() || [], rows = tab.marks.map(n => [`🔖 Page ${n}`, n]);
+  const tab = cur, side = $('.pv-side');
+  tab.toc ??= await outlineRows(tab); // read once per PDF: big books have long outlines
+  if (cur !== tab) return;
+  const marks = bookmarks.nodes(), kids = [...marks];
+  if (tab.toc.length) { if (marks.length) kids.push(Object.assign(document.createElement('div'), { className: 'pv-toc-head', textContent: 'Outline' })); kids.push(...tab.toc.map(([text, n]) => Object.assign(document.createElement('button'), { textContent: text, dataset: { go: n } }))); }
+  if (!kids.length) side.textContent = 'No outline or bookmarks yet.'; else side.replaceChildren(...kids);
+}
+async function outlineRows(tab) {
+  const rows = [], outline = await tab.doc.getOutline() || [];
   const walk = async (items, depth) => { for (const it of items) {
     try { const d = typeof it.dest === 'string' ? await tab.doc.getDestination(it.dest) : it.dest; if (d) rows.push(['  '.repeat(depth) + it.title, await tab.doc.getPageIndex(d[0]) + 1]); } catch {}
     await walk(it.items || [], depth + 1); } };
   await walk(outline, 0);
-  side.replaceChildren(...rows.map(([label, n]) => { const el = document.createElement('button'); el.textContent = label; el.dataset.go = n; return el; }));
-  if (!rows.length) side.textContent = 'No outline or bookmarks yet.';
+  return rows;
 }
 
 async function act(a) {
@@ -384,7 +394,7 @@ async function act(a) {
   if (a === 'page' || a === 'width' || a === 'actual') cur.mode = a;
   else if (a === 'two') cur.two = !cur.two;
   else if (a === 'rot') cur.rot = (cur.rot + 90) % 360;
-  else if (a === 'mark') { cur.marks = cur.marks.includes(cur.page) ? cur.marks.filter(n => n !== cur.page) : [...cur.marks, cur.page].sort((x, y) => x - y); save(); $('.pv-hits').textContent = cur.marks.includes(cur.page) ? 'Bookmarked' : 'Bookmark removed'; return; }
+  else if (a === 'mark') { const s = $('.pv-side'); bookmarks.toggle(!s.hidden && s.dataset.kind === 'toc'); return; }
   else if (a === 'full') return document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
   else if (a === 'speak') { reader.toggle(); return resized(); }
   else if (a === 'copy') return download(cur.blob, cur.name);
@@ -422,7 +432,7 @@ function keys(e) {
   if ($('.pv-pages')) { e.stopPropagation(); if (k === 'escape') { e.preventDefault(); manager.close(); } return; }
   // Stopping the event here also hides it from the field itself, so Enter in Find is handled here.
   if (k === 'enter' && e.target.classList.contains('pv-find')) { e.preventDefault(); e.stopPropagation(); return runSearch(e.shiftKey ? -1 : 1); }
-  if (k === 'escape' && (reader.escape() || ocr.escape() || quiz.escape() || cards.escape() || study.escape())) { e.preventDefault(); return e.stopPropagation(); }
+  if (k === 'escape' && (reader.escape() || ocr.escape() || quiz.escape() || cards.escape() || study.escape() || bookmarks.escape())) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && drawer.escape()) { e.preventDefault(); return e.stopPropagation(); }
   if (cur && !typing && (k === 'delete' || k === 'backspace') && drawer.removeSelected()) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && marker.hide()) { e.preventDefault(); return e.stopPropagation(); }
