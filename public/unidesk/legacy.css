@@ -656,3 +656,5 @@
 .has-bg .app-footer{background:color-mix(in srgb,var(--surface) var(--glass),transparent);backdrop-filter:blur(var(--gblur,14px))}
 .has-bg .cd-card,.has-bg .photo-item,.has-bg .cd-box{backdrop-filter:blur(var(--gblur,14px))}
 .has-bg .cd-card{background:color-mix(in srgb,color-mix(in srgb,var(--c) 14%,var(--surface-2)) var(--glass),transparent)!important}
+
+.sc-list{display:grid;max-width:820px}.sc-row{display:grid;grid-template-columns:1fr minmax(120px,auto) auto;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.sc-row kbd{font:600 13px ui-monospace,Consolas,monospace;padding:4px 8px;border-radius:8px;background:var(--surface);border:1px solid var(--line);color:var(--bright);justify-self:start}.sc-btns{display:flex;gap:6px;flex-wrap:wrap}@media(max-width:700px){.sc-row{grid-template-columns:1fr}}

@@ -4,6 +4,7 @@ import { mountHeroFx } from './hero-fx.js';
 import { closeTop } from './close-top.js';
 import { windowAction } from './window-actions.js';
 import { showPinned } from './pinned-restore.js';
+import * as SC from './viewer/shortcuts-rules.js';
 import { moduleOptions, inScope, validScope, isScope } from './module-picker.js';
 import { CAL_TYPES, calendarEntries, weekDates, hourRows } from './calendar-rules.js';
 import { CATEGORIES, FILTERS, todoItems, filterTodos, sortTodos, todoProgress, isOverdue, toggleAssignment } from './todo-rules.js';
@@ -623,6 +624,38 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span>`;}
   }
 
+  // ---- PDF viewer shortcuts (stored on this PC with the other viewer settings; the viewer reads them on every key press)
+  let scStop=null;
+  function bindShortcuts(note=''){
+    scStop?.();scStop=null;
+    const box=$('#scBox');if(!box)return;
+    const current=()=>{try{return localStorage.getItem(SC.KEYS_KEY);}catch{return null;}};
+    const store=next=>{try{next?localStorage.setItem(SC.KEYS_KEY,next):localStorage.removeItem(SC.KEYS_KEY);}catch{toast('Could not save the shortcut');}};
+    const b=SC.bindings(current());
+    box.innerHTML=`<p class="form-help" id="scMsg" aria-live="polite">${esc(note||'Press Change, then the keys you want. Escape cancels. Single keys (like R) only work when you are not typing in a box. Escape always closes things and cannot be changed.')}</p>
+      <div class="sc-list">${SC.ACTIONS.map(a=>`<div class="sc-row"><span>${esc(a.label)}</span><kbd>${esc(SC.show(b.byId[a.id]))}</kbd><span class="sc-btns"><button type="button" class="button button-secondary" data-sc-change="${a.id}">Change</button><button type="button" class="button button-quiet" data-sc-clear="${a.id}">Clear</button><button type="button" class="button button-quiet" data-sc-reset="${a.id}">Reset</button></span></div>`).join('')}</div>
+      <div class="row-btns" style="margin-top:14px"><button type="button" class="button button-quiet" id="scResetAll">Reset all shortcuts</button></div>`;
+    const capture=(id,btn)=>{
+      btn.textContent='Press keys…';
+      const onKey=e=>{
+        e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+        if(e.key==='Escape')return bindShortcuts('Cancelled.');
+        const combo=SC.comboOf(e);if(!combo)return; // a lone Ctrl, Shift or Alt: wait for the real key
+        const r=SC.assign(current(),id,combo);
+        if(r.error){const m=$('#scMsg');if(m)m.textContent=r.error;return;} // stay in capture mode and try again
+        store(r.raw);bindShortcuts(`${SC.label(id)} is now ${combo}.`);
+      };
+      window.addEventListener('keydown',onKey,true);scStop=()=>window.removeEventListener('keydown',onKey,true);
+    };
+    box.onclick=e=>{
+      const t=e.target.closest('button');if(!t)return;const d=t.dataset;
+      if(d.scChange){scStop?.();scStop=null;capture(d.scChange,t);}
+      else if(d.scClear){store(SC.unassign(current(),d.scClear).raw);bindShortcuts(`${SC.label(d.scClear)} has no shortcut now.`);}
+      else if(d.scReset){store(SC.reset(current(),d.scReset));bindShortcuts(`${SC.label(d.scReset)} is back to its default.`);}
+      else if(t.id==='scResetAll'){store('');bindShortcuts('All shortcuts are back to the defaults.');}
+    };
+  }
+
   // Header interactions
   $('#mobileMenu').onclick=openSidebar;$('#sidebarClose').onclick=closeSidebar;$('#sidebarBackdrop').onclick=closeSidebar;
   $('#collapseYears').onclick=()=>{if(openedYears.size){openedYears.clear();openedSemesters.clear();}else{years.forEach((_,i)=>openedYears.add(String(i+1)));[1,2,3,4].forEach(y=>[1,2].forEach(s=>openedSemesters.add(`${y}-${s}`)));}renderTree();};
@@ -888,6 +921,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       <section class="st-card"><h3>Dashboard widgets</h3><p>Choose what appears on your dashboard.</p>${sw('ticker','Module ticker','The scrolling strip of your modules',P.ticker)}${sw('weekStrip','Week ahead','Your week at a glance with tasks per day',P.weekStrip)}</section>
       <section class="st-card wide"><h3>Windows startup</h3><div id="startupBox"></div></section>
       <section class="st-card wide"><h3>PDF viewer</h3>${sw('restoreAuto','Reopen my PDFs automatically','When UniDesk starts, bring back the PDFs that were open last time and your pinned ones. Off: a button offers it instead.',P.restoreAuto)}</section>
+      <section class="st-card wide"><h3>PDF viewer shortcuts</h3><div id="scBox"></div></section>
       <section class="st-card wide"><h3>AI assistant (Gemini)</h3><div id="aiBox"></div></section>
       <section class="st-card wide"><h3>Background mode</h3><div id="trayBox"></div></section>
       <section class="st-card wide"><h3>Reset preferences</h3><p>Restore all preferences on this tab to their defaults.</p><button class="button button-quiet" id="resetPrefs">Reset preferences</button></section></div>`;
@@ -904,7 +938,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   }
   function bindSettings(){
     const R=$('#pageContent');
-    bindStartup();bindTray();bindAi();
+    bindStartup();bindTray();bindAi();bindShortcuts();
     $$('[data-st-tab]',R).forEach(b=>b.onclick=()=>{settingsTab=b.dataset.stTab;render();});
     $$('[data-ap-mode]',R).forEach(b=>b.onclick=()=>{setAp({mode:b.dataset.apMode},{rerender:true});if(b.dataset.apMode!=='auto')state.settings.theme=b.dataset.apMode;save();});
     $$('[data-ap-accent]',R).forEach(b=>b.onclick=()=>setAp({accent:b.dataset.apAccent||null},{rerender:true}));

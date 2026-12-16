@@ -7,6 +7,7 @@ import { createDrawer } from './draw.js';
 import { createStudy } from './study.js';
 import { createCards } from './cards.js';
 import { createAi } from './ai.js';
+import { KEYS_KEY, TOOLBAR_ACTIONS, bindings, comboOf, worksWhileTyping } from './shortcuts-rules.js';
 import { createQuiz } from './quiz.js';
 import { createReader } from './read.js';
 import { createOcr } from './ocr.js';
@@ -106,7 +107,7 @@ function pin(tab) { savePins(localStorage, togglePin(loadPins(localStorage), { i
 
 async function show(tab) {
   cur = tab; marker.hide(); drawer.clear(); study.reset(); cards.reset(); ai.reset(); quiz.reset(); reader.stop(); ocr.reset(); manager?.close(); S = blank(); $('.pv-hits').textContent = ''; $('.pv-count').textContent = '';
-  paintTabs(); remember();
+  paintTabs(); remember(); retitle();
   $('.pv-total').textContent = '/ ' + tab.doc.numPages; $('.pv-view').value = tab.view;
   await layout(); const side = $('.pv-side'); if (!side.hidden) side.dataset.kind === 'notes' ? drawer.list(side) : side.dataset.kind === 'study' ? study.show(side) : side.dataset.kind === 'cards' ? cards.show(side) : side.dataset.kind === 'quiz' ? quiz.show(side) : side.dataset.kind === 'ai' ? ai.show(side) : side.dataset.kind === 'ocr' ? ocr.show(side) : side.dataset.kind === 'toc' ? contents() : thumbs();
 }
@@ -394,6 +395,24 @@ async function act(a) {
 let resizing;
 const resized = () => { clearTimeout(resizing); resizing = setTimeout(() => { if (root && cur && !root.classList.contains('is-min') && ['page', 'width'].includes(cur.mode)) layout(); }, 150); };
 
+// The saved shortcut changes, parsed again only when they change.
+let keymapRaw, keymapValue;
+function keymap() {
+  let raw = null; try { raw = localStorage.getItem(KEYS_KEY); } catch {}
+  if (!keymapValue || raw !== keymapRaw) { keymapRaw = raw; keymapValue = bindings(raw); }
+  return keymapValue;
+}
+// Toolbar tooltips show the keys that are really set, for example "Zoom in (Ctrl++)".
+const HINTED = { open: 'open', prev: 'prevpage', next: 'nextpage', out: 'out', in: 'in', rot: 'rot', mark: 'mark', undo: 'undo', redo: 'redo', find: 'find', present: 'present', print: 'print', full: 'full' };
+function retitle() {
+  if (!root) return;
+  const { byId } = keymap();
+  for (const [a, id] of Object.entries(HINTED)) for (const b of root.querySelectorAll(`.pv-bar button[data-a="${a}"]`)) {
+    const text = b.title.replace(/\s*\([^)]*\)\s*$/, '') + (byId[id]?.length ? ` (${byId[id][0]})` : '');
+    b.title = text; b.setAttribute('aria-label', text);
+  }
+}
+
 function keys(e) {
   if (root.classList.contains('is-min')) return; // a minimised file must not grab the keyboard
   if (present.handle(e)) return; // presenting: every key belongs to the slideshow
@@ -408,16 +427,16 @@ function keys(e) {
   if (cur && !typing && (k === 'delete' || k === 'backspace') && drawer.removeSelected()) { e.preventDefault(); return e.stopPropagation(); }
   if (k === 'escape' && marker.hide()) { e.preventDefault(); return e.stopPropagation(); }
   if (cur && !typing && !e.ctrlKey && !e.altKey && (quiz.key(k) || cards.key(k) || reader.key(k))) { e.preventDefault(); return e.stopPropagation(); }
-  if (cur && !typing) {
-    const kind = !e.ctrlKey && !e.altKey && { h: 'highlight', u: 'underline', s: 'strike' }[k];
-    if (kind && marker.apply(kind)) { e.preventDefault(); return e.stopPropagation(); }
-    if (e.ctrlKey && (k === 'z' || k === 'y')) { e.preventDefault(); e.stopPropagation(); return k === 'y' || e.shiftKey ? marker.redo() : marker.undo(); }
+  // The keys come from the person's own settings (Settings → PDF viewer shortcuts); Escape is fixed.
+  const combo = comboOf(e), id = keymap().byCombo.get(combo), live = !!id && (!typing || worksWhileTyping(combo));
+  if (cur && live && !typing) {
+    if (id === 'highlight' || id === 'underline' || id === 'strike') { if (marker.apply(id)) { e.preventDefault(); return e.stopPropagation(); } }
+    else if (id === 'undo' || id === 'redo') { e.preventDefault(); e.stopPropagation(); return marker[id](); }
   }
-  const ctrl = { p: 'print', o: 'open', f: 'find', s: 'copy', d: 'mark', g: 'num', w: 'shut', tab: 'next', '=': 'in', '+': 'in', '-': 'out', 0: 'page', 1: 'actual', 2: 'width' };
-  let a = e.ctrlKey ? (k === 'p' && e.shiftKey ? 'present' : ctrl[k]) : k === 'f11' ? 'full' : k === 'escape' ? 'close' : typing ? null : k === 'r' ? 'rot' : null;
+  const a = live && TOOLBAR_ACTIONS.has(id) ? id : k === 'escape' && !e.ctrlKey && !e.altKey ? 'close' : null;
   e.stopPropagation();
-  if (!typing && !e.ctrlKey && cur) {
-    const n = { home: 1, end: cur.doc.numPages, pageup: cur.page - stepSize(), pagedown: cur.page + stepSize() }[k];
+  if (cur && live && !typing) {
+    const n = { first: 1, last: cur.doc.numPages, prevpage: cur.page - stepSize(), nextpage: cur.page + stepSize() }[id];
     if (n !== undefined) { e.preventDefault(); return go(n); }
   }
   if (!a) return;
@@ -425,7 +444,7 @@ function keys(e) {
   if (a === 'find') openSearch();
   else if (a === 'num') $('.pv-num').select();
   else if (a === 'shut') cur && shut(cur);
-  else if (a === 'next') show(tabs[(tabs.indexOf(cur) + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
+  else if (a === 'next' || a === 'prevtab') show(tabs[(tabs.indexOf(cur) + (a === 'prevtab' ? tabs.length - 1 : 1)) % tabs.length]);
   else act(a);
 }
 
