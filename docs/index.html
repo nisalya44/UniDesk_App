@@ -1,1 +1,510 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniDesk</title><style>:root{color-scheme:light dark}body{font:16px/1.65 system-ui,sans-serif;max-width:42rem;margin:auto;padding:2rem 1rem}</style></head><body><h1>UniDesk</h1><p>UniDesk is a desktop academic workspace for students: modules, assignments, notes, files, timetable, exams, study planning and reminders.</p><p>Your data is stored on your computer. You can optionally back it up to your own Google Drive and restore it later.</p><p><a href="privacy.html">Privacy policy</a> · Contact: <a href="mailto:nisalyasandeeshana0044@gmail.com">nisalyasandeeshana0044@gmail.com</a></p></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniDesk — the all-in-one desktop app for university students</title>
+<meta name="description" content="UniDesk keeps your modules, assignments, timetable, exams, GPA, notes and PDFs in one free Windows app. Private, offline-first, no account needed.">
+<meta name="theme-color" content="#0b0d1a">
+<link rel="icon" type="image/png" href="assets/logo.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="UniDesk — your whole university life in one app">
+<meta property="og:description" content="Modules, assignments, timetable, exams, GPA, notes and a powerful PDF study viewer. Free for Windows.">
+<meta property="og:image" content="https://nisalya44.github.io/UniDesk_App/assets/screens/dashboard.png">
+<style>
+:root{
+  --bg:#0b0d1a;--bg2:#10132a;--card:#161a33;--card2:#1c2142;--line:#2a3060;
+  --text:#e9ecff;--soft:#b4bbe0;--dim:#8a92c0;
+  --accent:#7d98ff;--accent2:#a78cff;--accent-ink:#0b0d1a;
+  --glow:rgba(125,152,255,.18);--shadow:0 20px 60px rgba(0,0,0,.45);
+  --radius:20px;
+}
+@media (prefers-color-scheme:light){
+  :root{--bg:#f6f7ff;--bg2:#eceefc;--card:#ffffff;--card2:#f1f2ff;--line:#d8dcf5;
+    --text:#14173a;--soft:#3d4373;--dim:#5d6496;--accent:#4a63e0;--accent2:#7a58e6;--accent-ink:#ffffff;
+    --glow:rgba(74,99,224,.14);--shadow:0 20px 50px rgba(40,50,120,.14)}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+img{max-width:100%;display:block}
+h1,h2,h3,.lead,.sub{text-wrap:balance}
+a{color:var(--accent)}
+.wrap{width:min(1120px,100% - 40px);margin-inline:auto}
+.skip{position:absolute;left:-999px;top:8px;background:var(--accent);color:var(--accent-ink);padding:8px 14px;border-radius:10px;z-index:100}
+.skip:focus{left:8px}
+:focus-visible{outline:3px solid var(--accent2);outline-offset:3px;border-radius:8px}
+
+/* nav */
+header.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:22px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;color:var(--text);text-decoration:none;letter-spacing:.2px}
+.brand img{width:30px;height:30px;border-radius:8px}
+.nav nav{margin-left:auto;display:flex;gap:22px}
+.nav nav a{color:var(--soft);text-decoration:none;font-size:15px;font-weight:600}
+.nav nav a:hover{color:var(--text)}
+@media(max-width:760px){.nav nav{display:none}.nav .btn{margin-left:auto}}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:12px 20px;border-radius:14px;font-weight:700;font-size:15.5px;text-decoration:none;border:1px solid var(--line);color:var(--text);background:var(--card);transition:transform .15s,box-shadow .15s,background .15s}
+.btn:hover{transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--accent-ink);border-color:transparent;box-shadow:0 10px 30px var(--glow)}
+.btn.big{padding:16px 28px;font-size:17px;border-radius:16px}
+.btn.small{padding:9px 16px;font-size:14.5px}
+
+/* hero */
+.hero{padding:72px 0 40px;background:radial-gradient(900px 420px at 50% -10%,var(--glow),transparent 70%)}
+.hero .wrap{text-align:center}
+.pill{display:inline-block;padding:6px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card);color:var(--soft);font-size:13.5px;font-weight:600}
+h1{font-size:clamp(34px,6vw,62px);line-height:1.08;margin:18px auto 16px;max-width:15em;letter-spacing:-.02em}
+h1 span,.grad{background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:clamp(17px,2.2vw,20px);color:var(--soft);max-width:40em;margin:0 auto 28px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center}
+.meta{margin-top:14px;color:var(--dim);font-size:14px}
+.hero .shot{margin:46px auto 0;max-width:1000px}
+
+/* screenshots */
+.shot{margin:0;position:relative;border-radius:var(--radius);overflow:hidden;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow);aspect-ratio:16/10}
+.shot img{width:100%;height:100%;object-fit:cover;object-position:top;cursor:zoom-in}
+.shot .ph{display:none;position:absolute;inset:0;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--dim);font-weight:600;background:linear-gradient(135deg,var(--card),var(--card2))}
+.shot .ph b{font-size:44px;filter:saturate(.9)}
+.shot.missing .ph{display:flex}
+.shot.missing img{display:none}
+
+/* trust */
+.trust{padding:34px 0}
+.trust ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.trust li{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;color:var(--soft);font-size:15px}
+.trust li b{display:block;color:var(--text);font-size:16px;margin-bottom:2px}
+
+/* sections */
+section{padding:64px 0}
+.eyebrow{color:var(--accent);font-weight:800;font-size:13.5px;letter-spacing:.12em;text-transform:uppercase}
+h2{font-size:clamp(26px,4vw,40px);line-height:1.15;margin:8px 0 12px;letter-spacing:-.015em}
+.sub{color:var(--soft);max-width:44em;font-size:17.5px;margin:0 0 8px}
+.head{margin-bottom:38px}
+.head.center{text-align:center}.head.center .sub{margin-inline:auto}
+
+.feature{display:grid;grid-template-columns:1fr 1.1fr;gap:44px;align-items:center;margin:0 0 72px}
+.feature:nth-child(even) .copy{order:2}
+.feature h3{font-size:clamp(22px,3vw,30px);margin:6px 0 10px;line-height:1.2}
+.feature p{color:var(--soft);margin:0 0 14px}
+ul.ticks{list-style:none;margin:0;padding:0;display:grid;gap:9px}
+ul.ticks li{position:relative;padding-left:28px;color:var(--soft)}
+ul.ticks li::before{content:"✓";position:absolute;left:0;top:0;width:20px;height:20px;border-radius:50%;background:var(--glow);color:var(--accent);font-weight:800;font-size:12px;display:grid;place-items:center;margin-top:3px}
+@media(max-width:860px){.feature{grid-template-columns:1fr;gap:22px;margin-bottom:54px}.feature:nth-child(even) .copy{order:0}}
+
+/* pdf */
+.pdf{background:var(--bg2);border-block:1px solid var(--line)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column}
+.card .shot{border:0;border-radius:0;box-shadow:none;border-bottom:1px solid var(--line)}
+.card .body{padding:20px 22px 24px}
+.card h3{margin:0 0 8px;font-size:20px}
+.card p{margin:0 0 12px;color:var(--soft);font-size:15.5px}
+.card ul.ticks li{font-size:15px}
+.chips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:34px}
+.chips span{padding:8px 15px;border-radius:99px;background:var(--card);border:1px solid var(--line);color:var(--soft);font-size:14.5px;font-weight:600}
+
+/* small grid */
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px}
+.mini{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px}
+.mini b.i{font-size:26px;display:block;margin-bottom:8px}
+.mini h3{margin:0 0 6px;font-size:18px}
+.mini p{margin:0;color:var(--soft);font-size:15px}
+
+/* install */
+.steps{counter-reset:s;display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px;margin:0;padding:0;list-style:none}
+.steps li{counter-increment:s;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px 22px 22px 70px;position:relative;color:var(--soft)}
+.steps li::before{content:counter(s);position:absolute;left:20px;top:20px;width:34px;height:34px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--accent-ink);font-weight:800;display:grid;place-items:center}
+.steps li b{display:block;color:var(--text);margin-bottom:3px}
+.note{margin-top:20px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent2);border-radius:14px;padding:16px 20px;color:var(--soft);font-size:15.5px}
+.dl{text-align:center;background:radial-gradient(700px 300px at 50% 0%,var(--glow),transparent 70%)}
+
+details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 20px;margin:0 0 12px}
+summary{cursor:pointer;font-weight:700;list-style:none;display:flex;justify-content:space-between;gap:14px}
+summary::after{content:"+";color:var(--accent);font-size:22px;line-height:1}
+details[open] summary::after{content:"−"}
+details p{margin:12px 0 0;color:var(--soft)}
+footer{border-top:1px solid var(--line);padding:34px 0;color:var(--dim);font-size:14.5px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:14px 28px;justify-content:space-between;align-items:center}
+footer nav{display:flex;flex-wrap:wrap;gap:18px}
+footer a{color:var(--soft);text-decoration:none}footer a:hover{color:var(--text)}
+
+dialog{border:0;background:transparent;padding:0;max-width:96vw;max-height:94vh;margin:auto}
+dialog::backdrop{background:rgba(5,6,16,.86)}
+dialog img{max-width:96vw;max-height:92vh;border-radius:14px;box-shadow:var(--shadow)}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn{transition:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/logo.png" alt="" width="30" height="30">UniDesk</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#pdf">PDF Studio</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="btn primary small js-download" href="https://github.com/nisalya44/UniDesk_App/releases/latest">Download</a>
+  </div>
+</header>
+
+<main id="main">
+<div id="top"></div>
+
+<!-- HERO -->
+<div class="hero">
+  <div class="wrap">
+    <span class="pill">Free for Windows · No account · Works offline</span>
+    <h1>Your whole university life, <span>in one desktop app</span></h1>
+    <p class="lead">Modules, assignments, timetable, exams, GPA, notes and a powerful PDF study viewer. Private by design, so your data stays on your own computer.</p>
+    <div class="cta">
+      <a class="btn primary big js-download" href="https://github.com/nisalya44/UniDesk_App/releases/latest"><span aria-hidden="true">⬇</span> <span class="js-label">Download for Windows</span></a>
+      <a class="btn big" href="#features">See what’s inside</a>
+    </div>
+    <p class="meta js-meta">Windows 10 or 11 (64-bit) · Small setup that downloads the app while it installs</p>
+    <figure class="shot" style="margin-inline:auto">
+      <img src="assets/screens/dashboard.png" alt="The UniDesk dashboard showing a greeting, upcoming deadlines and your modules" width="1600" height="1000">
+      <div class="ph" aria-hidden="true"><b>🏠</b>Dashboard screenshot</div>
+    </figure>
+  </div>
+</div>
+
+<!-- TRUST -->
+<div class="trust">
+  <div class="wrap">
+    <ul>
+      <li><b>🔒 Local-first</b>Your data lives on your PC. There is no UniDesk server.</li>
+      <li><b>📴 Works offline</b>Everything runs without internet, including PDF search and OCR.</li>
+      <li><b>🚫 No account</b>Install it, open it, and start. Nothing to sign up for.</li>
+      <li><b>💙 Free and open source</b>MIT licensed, with the code on GitHub.</li>
+    </ul>
+  </div>
+</div>
+
+<!-- FEATURES -->
+<section id="features">
+  <div class="wrap">
+    <div class="head center">
+      <div class="eyebrow">Everything in one place</div>
+      <h2>Built for how students actually study</h2>
+      <p class="sub">Stop juggling five apps. UniDesk brings your degree, your deadlines and your study material together.</p>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Dashboard and modules</div>
+        <h3>See your whole degree at a glance</h3>
+        <p>Organise everything by year and semester, give each module its own colour, and open a dedicated space for each one.</p>
+        <ul class="ticks">
+          <li>Year and semester tree with your modules</li>
+          <li>Each module has its own assignments, notes, files, lessons and exams</li>
+          <li>A dashboard that shows what needs attention next</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/modules.png" alt="A module page with assignments, notes and files" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>📚</b>Modules screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Assignments, notes and timetable</div>
+        <h3>Never miss a deadline again</h3>
+        <p>Track what is due, keep your notes searchable, and plan your week on a calendar and timetable.</p>
+        <ul class="ticks">
+          <li>Assignments with due dates, linked to each module</li>
+          <li>Searchable notes for lectures and revision</li>
+          <li>Calendar and weekly timetable</li>
+          <li>Import your exam timetable straight from a PDF</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/timetable.png" alt="The timetable and calendar view" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🗓️</b>Timetable screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Exams, results and GPA</div>
+        <h3>Know exactly where you stand</h3>
+        <p>Keep your exams and marks together, calculate your GPA, and understand your class ranking.</p>
+        <ul class="ticks">
+          <li>Exam list with dates, venues, marks and grades</li>
+          <li>GPA calculation for any student</li>
+          <li>Class ranking, with an explanation of how it is worked out</li>
+          <li>Import results from PDF sheets, including scanned ones, using offline OCR</li>
+          <li>Data check that flags wrong student IDs so you can fix them in bulk</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/results.png" alt="Exam results, GPA and class ranking" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🎓</b>Results screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Reminders and alarms</div>
+        <h3>Get a nudge exactly when you need it</h3>
+        <p>In-app alerts, Windows desktop notifications and alarms, so deadlines and exams never sneak up on you.</p>
+        <ul class="ticks">
+          <li>Reminders with a notification bell</li>
+          <li>Desktop notifications, even when UniDesk is in the background</li>
+          <li>Alarms and notifications with your own sound files and volume</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/reminders.png" alt="Reminders, alarms and notification settings" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>⏰</b>Reminders screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Study planner and focus</div>
+        <h3>Plan it, then actually do it</h3>
+        <p>Turn your goals into study sessions and stay on track with a focus timer and countdowns.</p>
+        <ul class="ticks">
+          <li>Study sessions and tasks per module</li>
+          <li>Daily, weekly and monthly study goals</li>
+          <li>Focus timer that logs your time</li>
+          <li>Countdowns to exams and assignments</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/planner.png" alt="The study planner with a focus timer" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🎯</b>Planner screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Files and media</div>
+        <h3>Your study material, organised</h3>
+        <p>Attach files and links to modules, then open them without leaving the app.</p>
+        <ul class="ticks">
+          <li>Resources, lecture materials, tutorials, practicals and past papers</li>
+          <li>Built-in media player and library for audio and video</li>
+          <li>Open Word, PowerPoint and other files in their usual apps</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/files-media.png" alt="The files library and media player" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🎧</b>Files and media screenshot</div></figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <div class="eyebrow">Backups and safety</div>
+        <h3>Your work is never one click from gone</h3>
+        <p>Back up to a file or to your own Google Drive, and undo mistakes when they happen.</p>
+        <ul class="ticks">
+          <li>Backup and restore to a file, or to your own Google Drive</li>
+          <li>Automatic backups</li>
+          <li>Undo and redo with a history of changes</li>
+        </ul>
+      </div>
+      <figure class="shot"><img src="assets/screens/backup.png" alt="Backup and restore settings" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>💾</b>Backup screenshot</div></figure>
+    </div>
+  </div>
+</section>
+
+<!-- PDF STUDIO -->
+<section id="pdf" class="pdf">
+  <div class="wrap">
+    <div class="head center">
+      <div class="eyebrow">PDF Studio</div>
+      <h2>A PDF viewer made for studying</h2>
+      <p class="sub">Read, mark up, search and learn from your lecture slides, papers and textbooks, all inside UniDesk and all offline.</p>
+    </div>
+
+    <div class="cards">
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-reader.png" alt="The PDF reader with tabs and the thumbnail panel" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>📖</b>PDF reader screenshot</div></figure>
+        <div class="body">
+          <h3>Read and find anything</h3>
+          <ul class="ticks">
+            <li>Tabs for several PDFs, with your page, zoom and view remembered</li>
+            <li>Continuous, single-page and horizontal modes, plus 2-up and rotate</li>
+            <li>Light, dark and sepia themes</li>
+            <li>Search with match count, case, whole word and history</li>
+            <li>Thumbnails, outline and named, coloured bookmarks</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-markup.png" alt="A PDF with highlights, drawings and notes" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🖍️</b>Mark-up screenshot</div></figure>
+        <div class="body">
+          <h3>Mark up and export</h3>
+          <ul class="ticks">
+            <li>Highlight, underline and strikethrough</li>
+            <li>Pen, shapes and sticky notes, with undo</li>
+            <li>Annotation panel to jump between your marks</li>
+            <li>Export a new PDF that includes your marks</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-pages.png" alt="The page manager with reorder and merge options" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🗂️</b>Page manager screenshot</div></figure>
+        <div class="body">
+          <h3>Manage pages</h3>
+          <ul class="ticks">
+            <li>Reorder, rotate and delete pages</li>
+            <li>Extract the pages you need into a new PDF</li>
+            <li>Merge several PDFs into one</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-study.png" alt="Study notes, flashcards and a quiz built from a PDF" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🧠</b>Study tools screenshot</div></figure>
+        <div class="body">
+          <h3>Study straight from the page</h3>
+          <ul class="ticks">
+            <li>Study notes with quotes from the PDF</li>
+            <li>Flashcards made from your notes, with spaced review</li>
+            <li>Quizzes from your flashcards, with score history</li>
+            <li>Export and back up everything you create</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-listen.png" alt="Read aloud controls and OCR for a scanned page" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>🔊</b>Read aloud and OCR screenshot</div></figure>
+        <div class="body">
+          <h3>Listen and scan</h3>
+          <ul class="ticks">
+            <li>Read aloud with pause, voice, speed and sentence highlighting</li>
+            <li>Offline OCR for scanned pages, so you can select, search and listen</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="card">
+        <figure class="shot"><img src="assets/screens/pdf-ai.png" alt="The optional AI assistant answering a question about a PDF" loading="lazy" width="1600" height="1000"><div class="ph" aria-hidden="true"><b>✨</b>AI assistant screenshot</div></figure>
+        <div class="body">
+          <h3>Optional AI assistant</h3>
+          <ul class="ticks">
+            <li>Ask questions about the pages you are reading</li>
+            <li>Uses your own free Google Gemini key, which is encrypted on your PC</li>
+            <li>Off by default. Nothing is sent until you turn it on</li>
+          </ul>
+        </div>
+      </article>
+    </div>
+
+    <div class="chips" aria-label="More PDF features">
+      <span>Presentation mode</span><span>Print dialog</span><span>Rebindable shortcuts</span><span>Document properties</span><span>Password-protected PDFs</span><span>Pin and reopen your PDFs</span><span>Fullscreen</span><span>Reopen last session</span>
+    </div>
+  </div>
+</section>
+
+<!-- MORE -->
+<section>
+  <div class="wrap">
+    <div class="head center">
+      <div class="eyebrow">Made to feel native</div>
+      <h2>Small details that add up</h2>
+    </div>
+    <div class="grid3">
+      <div class="mini"><b class="i">🖥️</b><h3>Runs in the background</h3><p>Optionally keep UniDesk in the system tray so reminders keep working when the window is closed.</p></div>
+      <div class="mini"><b class="i">🚀</b><h3>Start with Windows</h3><p>Launch at startup if you want it ready every day. It is off until you choose it.</p></div>
+      <div class="mini"><b class="i">🎨</b><h3>Make it yours</h3><p>Light and dark themes, your own profile photo and background, and your own sounds.</p></div>
+      <div class="mini"><b class="i">⚡</b><h3>Light and quick</h3><p>No bundled bloat in the web part, with pages drawn only as you scroll to them.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- INSTALL -->
+<section id="install" class="dl">
+  <div class="wrap">
+    <div class="head center">
+      <div class="eyebrow">Get started</div>
+      <h2>Install in under a minute</h2>
+      <p class="sub">One small setup file. No Node.js, no extra software, and no admin rights.</p>
+    </div>
+    <ol class="steps">
+      <li><b>Download the setup</b>Click the button below. The file is under 1 MB.</li>
+      <li><b>Run it</b>It downloads the app (about 115 MB) and installs it. You need internet for this step only.</li>
+      <li><b>Open UniDesk</b>Use the Start menu or desktop shortcut, then tell it your name and degree.</li>
+    </ol>
+    <p style="margin-top:32px"><a class="btn primary big js-download" href="https://github.com/nisalya44/UniDesk_App/releases/latest"><span aria-hidden="true">⬇</span> <span class="js-label">Download for Windows</span></a></p>
+    <p class="meta js-meta">Windows 10 or 11 (64-bit)</p>
+    <div class="note" style="text-align:left;max-width:820px;margin-inline:auto">
+      <b>Seeing “Windows protected your PC”?</b> That message appears for new apps that are not code-signed yet. Click <b>More info</b>, then <b>Run anyway</b>.
+      You can check the code yourself on <a href="https://github.com/nisalya44/UniDesk_App">GitHub</a>.
+    </div>
+    <div class="note" style="text-align:left;max-width:820px;margin-inline:auto">
+      <b>Optional extras.</b> The AI assistant needs your own free Google Gemini API key. Google Drive backup needs a Google “Desktop app” sign-in file. Everything else works without either. The <a href="https://github.com/nisalya44/UniDesk_App#optional-features-and-what-they-need">README</a> explains both.
+    </div>
+  </div>
+</section>
+
+<!-- PRIVACY -->
+<section>
+  <div class="wrap">
+    <div class="head center">
+      <div class="eyebrow">Privacy</div>
+      <h2>Your study life is yours</h2>
+      <p class="sub">UniDesk makes no network calls on its own. Your data leaves your computer only if you turn on the AI assistant or Google Drive backup, and you can read exactly what happens in the <a href="privacy.html">privacy policy</a>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section id="faq">
+  <div class="wrap" style="max-width:820px">
+    <div class="head center"><div class="eyebrow">FAQ</div><h2>Questions, answered</h2></div>
+    <details><summary>Is UniDesk really free?</summary><p>Yes. It is free to use and open source under the MIT license.</p></details>
+    <details><summary>Do I need an account or internet?</summary><p>No account is needed. You only need internet while installing, and for the optional AI assistant and Google Drive backup.</p></details>
+    <details><summary>Where is my data stored?</summary><p>On your own computer, in your Windows user folder. The developer has no server that receives it.</p></details>
+    <details><summary>Does it work on Mac or Linux?</summary><p>Not yet. UniDesk is built for Windows 10 and 11 (64-bit).</p></details>
+    <details><summary>How do I update to a new version?</summary><p>Download the newest setup from this page and run it. Your data stays in place. Automatic updates are not available yet.</p></details>
+    <details><summary>I found a bug or have an idea.</summary><p>Please <a href="https://github.com/nisalya44/UniDesk_App/issues">open an issue on GitHub</a> and tell us what you clicked and what happened.</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 UniDesk · MIT licensed</span>
+    <nav aria-label="Footer">
+      <a href="https://github.com/nisalya44/UniDesk_App">GitHub</a>
+      <a href="https://github.com/nisalya44/UniDesk_App/releases">All releases</a>
+      <a href="privacy.html">Privacy policy</a>
+      <a href="https://github.com/nisalya44/UniDesk_App/issues">Report a bug</a>
+    </nav>
+  </div>
+</footer>
+
+<dialog id="zoom" aria-label="Screenshot preview"><img alt=""></dialog>
+
+<script>
+(function () {
+  var REPO = 'nisalya44/UniDesk_App';
+
+  // Missing screenshots show a tidy placeholder instead of a broken image.
+  document.querySelectorAll('.shot img').forEach(function (img) {
+    var fail = function () { img.parentElement.classList.add('missing'); };
+    if (img.complete && img.naturalWidth === 0) fail();
+    img.addEventListener('error', fail);
+  });
+
+  // Click a screenshot to see it large.
+  var dlg = document.getElementById('zoom'), big = dlg.querySelector('img');
+  document.addEventListener('click', function (e) {
+    var img = e.target.closest('.shot img');
+    if (img && typeof dlg.showModal === 'function') { big.src = img.currentSrc || img.src; big.alt = img.alt; dlg.showModal(); }
+    else if (e.target === dlg) dlg.close();
+  });
+  dlg.addEventListener('click', function () { dlg.close(); });
+
+  // Point the download buttons at the newest release. If GitHub cannot be reached, they open the releases page.
+  fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(function (r) { if (!r.ok) throw new Error('release lookup failed'); return r.json(); })
+    .then(function (rel) {
+      var asset = (rel.assets || []).filter(function (a) { return /setup.*\.exe$/i.test(a.name); })[0];
+      if (!asset) return;
+      var version = String(rel.tag_name || '').replace(/^v/i, '');
+      var kb = Math.max(1, Math.round(asset.size / 1024));
+      document.querySelectorAll('.js-download').forEach(function (a) { a.href = asset.browser_download_url; });
+      document.querySelectorAll('.js-label').forEach(function (s) { s.textContent = 'Download for Windows' + (version ? ' · v' + version : ''); });
+      document.querySelectorAll('.js-meta').forEach(function (m) { m.textContent = 'Windows 10 or 11 (64-bit) · ' + kb + ' KB setup that downloads the app while it installs'; });
+    })
+    .catch(function () { /* keep the default links */ });
+})();
+</script>
+</body>
+</html>
