@@ -38,10 +38,20 @@ UniDesk makes no network calls on its own. Data leaves your computer only if you
 The app is plain JavaScript with no bundler and no runtime dependencies in the web part (PDF.js, pdf-lib, fflate and tesseract.js are vendored in `public/unidesk/vendor`). The desktop shell is Electron (`main.cjs`, `preload.cjs`).
 
 ```bat
-node --test
+npm install
+npm test
+npm start
 ```
 
-runs the test suite. New features are added as separate modules rather than growing `app.js`.
+`npm test` runs the test suite, and `npm start` opens the app. New features are added as separate modules rather than growing `app.js`.
+
+## Building the installer (Windows)
+
+```bat
+npm run dist
+```
+
+This creates a small web installer in `dist\nsis-web`: `UniDesk-Setup-<version>.exe` (under 1 MB) plus `unidesk-desktop-<version>-x64.nsis.7z`, which the installer downloads from the matching GitHub Release (tag `v<version>`) during setup. Upload **both** files to the release. The installer is per-user, so it needs no admin rights.
 
 ## License
 

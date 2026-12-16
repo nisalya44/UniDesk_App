@@ -1,10 +1,82 @@
 {
   "name": "unidesk-desktop",
   "productName": "UniDesk",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "type": "module",
   "main": "main.cjs",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "start": "electron .",
+    "dist": "electron-builder --win nsis-web --x64 --publish never"
+  },
+  "description": "UniDesk: a local-first Windows desktop app for university students (modules, assignments, timetable, exams, GPA, notes and a PDF study viewer).",
+  "author": "Nisalya",
+  "license": "MIT",
+  "homepage": "https://github.com/nisalya44/UniDesk_App",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nisalya44/UniDesk_App.git"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "UniDesk",
+    "productName": "UniDesk",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "startup.cjs",
+      "tray.cjs",
+      "cloud.cjs",
+      "gemini.cjs",
+      "close-guard.cjs",
+      "open-files.cjs",
+      "window-guard.cjs",
+      "google-client.json",
+      "public/**/*",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "nisalya44",
+        "repo": "UniDesk_App"
+      }
+    ],
+    "win": {
+      "icon": "public/favicon.png",
+      "target": [
+        {
+          "target": "nsis-web",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "UniDesk",
+      "runAfterFinish": true,
+      "include": "installer/uninstall-startup.nsh"
+    },
+    "nsisWeb": {
+      "artifactName": "UniDesk-Setup-${version}.${ext}"
+    },
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "maximum"
   }
 }
