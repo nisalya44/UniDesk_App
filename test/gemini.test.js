@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createGemini, pickModel, friendly } from '../gemini.cjs';
+import { createGemini, pickModel, rankModels, friendly } from '../gemini.cjs';
 
 const KEY = 'AIzaSyTestKey_1234567890abcdefghij';
 const safeStorage = (available = true) => ({
@@ -33,7 +33,7 @@ function setup({ fetch, encryption = true, timeout } = {}) {
 
 test('the key is stored encrypted and never given back', () => {
   const { g, dir } = setup();
-  assert.deepEqual(g.status(), { enabled: false, hasKey: false, model: '', encryption: true });
+  assert.deepEqual(g.status(), { enabled: false, hasKey: false, model: '', auto: true, encryption: true });
   const s = g.setKey(`  ${KEY}  `);
   assert.equal(s.hasKey, true);
   assert.ok(!JSON.stringify(s).includes(KEY));
@@ -163,4 +163,46 @@ test('model names are checked', () => {
   assert.throws(() => g.setModel('../../etc'), /not a valid model name/);
   assert.equal(g.setModel('gemini-3.5-flash').model, 'gemini-3.5-flash');
   assert.equal(g.setModel('').model, '');
+});
+
+test('on Automatic, a busy model is skipped for the next best one, and that choice is kept', async () => {
+  const tried = [];
+  const { g } = setup({ fetch: async url => {
+    if (url.includes('/models?')) return MODELS;
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return tried.at(-1) === 'gemini-3.5-flash' ? reply(503, { error: { message: 'overloaded' } }) : answer('Saved by the fallback');
+  } });
+  g.setKey(KEY); g.setEnabled(true);
+  const r = await g.ask({ prompt: 'hello' });
+  assert.deepEqual(tried, ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual([r.text, r.model], ['Saved by the fallback', 'gemini-3.5-flash-lite']);
+  assert.deepEqual([g.status().model, g.status().auto], ['gemini-3.5-flash-lite', true]);
+});
+
+test('free-tier limits are per model, so a 429 also moves on; other errors do not', async () => {
+  let n = 0;
+  const { g } = setup({ fetch: async url => (url.includes('/models?') ? MODELS : ++n === 1 ? reply(429, {}) : answer('second model')) });
+  g.setKey(KEY); g.setEnabled(true);
+  assert.equal((await g.ask({ prompt: 'x' })).text, 'second model');
+  const bad = setup({ fetch: async url => (url.includes('/models?') ? MODELS : reply(403, {})) });
+  bad.g.setKey(KEY); bad.g.setEnabled(true);
+  await assert.rejects(() => bad.g.ask({ prompt: 'x' }), /refused the key/);
+  assert.equal(bad.calls.filter(c => c.url.includes(':generateContent')).length, 1);
+});
+
+test('a model the person chose is never swapped, and the busy message shows the code', async () => {
+  const { g, calls } = setup({ fetch: async () => reply(503, {}) });
+  g.setKey(KEY); g.setEnabled(true);
+  assert.deepEqual([g.setModel('gemini-3.5-flash').model, g.status().auto], ['gemini-3.5-flash', false]);
+  await assert.rejects(() => g.ask({ prompt: 'x' }), /busy right now \(503\)/);
+  assert.equal(calls.length, 1);
+  assert.equal(g.setModel('').auto, true);
+});
+
+test('when every candidate is busy, the first error is reported', async () => {
+  const { g, calls } = setup({ fetch: async url => (url.includes('/models?') ? MODELS : reply(503, {})) });
+  g.setKey(KEY); g.setEnabled(true);
+  await assert.rejects(() => g.ask({ prompt: 'x' }), /busy right now \(503\)/);
+  assert.equal(calls.filter(c => c.url.includes(':generateContent')).length, 3);
+  assert.deepEqual(rankModels(['gemini-3.5-flash-lite', 'gemini-3.5-flash']), ['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
 });

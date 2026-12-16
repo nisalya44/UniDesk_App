@@ -7,12 +7,13 @@ const API = 'https://generativelanguage.googleapis.com/v1beta';
 const MAX_PROMPT = 40000, MAX_SYSTEM = 4000, MAX_OUT = 4096;
 const NOT_TEXT = /embed|image|imagen|tts|live|audio|robotics|computer-use|veo|aqa|native/i;
 
-/** The newest stable Flash model in a list of names, or the newest Flash of any kind, or the first name. */
-function pickModel(names) {
+/** Model names, best first: stable Flash, newest first, then Flash-Lite, previews, and the rest. */
+function rankModels(names) {
   const version = n => Number((/gemini-(\d+(?:\.\d+)?)/.exec(n) || [])[1]) || 0;
   const score = n => (/flash/.test(n) ? 100 : 0) - (/lite/.test(n) ? 10 : 0) - (/preview|exp/.test(n) ? 20 : 0) + version(n);
-  return [...names].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0] || '';
+  return [...names].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1));
 }
+const pickModel = names => rankModels(names)[0] || '';
 
 /** A short message for the person. It never repeats what Google sent back, so the key cannot leak through it. */
 function friendly(status, text = '') {
@@ -22,22 +23,24 @@ function friendly(status, text = '') {
   if (status === 401 || status === 403) return 'Google refused the key (permission denied). Check the key in Google AI Studio.';
   if (status === 404) return 'That model is not available. Open Settings → AI assistant and press Refresh models.';
   if (status === 429) return 'Free limit reached. Wait a minute and try again. If it keeps happening, today’s free limit is used up.';
-  if (status >= 500) return 'Google is busy right now. Try again in a minute.';
+  if (status >= 500) return `Google is busy right now (${status}). Try again in a minute.`;
   return `Google returned an error (${status}).`;
 }
+
+const retryable = status => status === 429 || status === 404 || status >= 500;
 
 function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, timeout = 60000 }) {
   let busy = false;
 
   const settings = () => {
-    try { const s = JSON.parse(fs.readFileSync(file, 'utf8')); return { enabled: s.enabled === true, model: typeof s.model === 'string' ? s.model : '' }; }
-    catch { return { enabled: false, model: '' }; }
+    try { const s = JSON.parse(fs.readFileSync(file, 'utf8')); return { enabled: s.enabled === true, model: typeof s.model === 'string' ? s.model : '', auto: s.auto !== false }; }
+    catch { return { enabled: false, model: '', auto: true }; }
   };
   const saveSettings = patch => { fs.writeFileSync(file, JSON.stringify({ ...settings(), ...patch })); };
   const loadKey = () => {
     try { return safeStorage.decryptString(fs.readFileSync(keyFile)); } catch { return ''; }
   };
-  const status = () => { const s = settings(), hasKey = !!loadKey(); return { enabled: s.enabled && hasKey, hasKey, model: s.model, encryption: !!safeStorage.isEncryptionAvailable() }; };
+  const status = () => { const s = settings(), hasKey = !!loadKey(); return { enabled: s.enabled && hasKey, hasKey, model: s.model, auto: s.auto, encryption: !!safeStorage.isEncryptionAvailable() }; };
 
   async function call(path, init = {}) {
     const key = loadKey();
@@ -49,7 +52,7 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
     finally { clearTimeout(timer); }
     let data = null;
     try { data = await res.json(); } catch {}
-    if (!res.ok) throw new Error(friendly(res.status, String(data?.error?.message || '')));
+    if (!res.ok) throw Object.assign(new Error(friendly(res.status, String(data?.error?.message || ''))), { status: res.status });
     return data;
   }
 
@@ -66,7 +69,7 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
     if (model) return model;
     const picked = pickModel((await models()).map(m => m.name));
     if (!picked) throw new Error('No Gemini model is available for this key.');
-    saveSettings({ model: picked });
+    saveSettings({ model: picked, auto: true });
     return picked;
   }
 
@@ -79,11 +82,22 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
       const model = await chosenModel();
       const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: MAX_OUT, temperature: 0.3, ...(json ? { responseMimeType: 'application/json' } : {}) } };
       if (system) body.systemInstruction = { parts: [{ text: String(system) }] };
-      const data = await call(`/models/${encodeURIComponent(model)}:generateContent`, { method: 'POST', body: JSON.stringify(body) });
+      const send = name => call(`/models/${encodeURIComponent(name)}:generateContent`, { method: 'POST', body: JSON.stringify(body) });
+      let data, used = model;
+      try { data = await send(model); }
+      catch (first) {
+        // On "Automatic", a busy, rate-limited or missing model is not the end: try the next best ones. A model the person chose is never swapped.
+        if (!settings().auto || !retryable(first.status)) throw first;
+        for (const name of rankModels((await models()).map(m => m.name)).filter(n => n !== model).slice(0, 2)) {
+          try { data = await send(name); used = name; saveSettings({ model: name }); break; }
+          catch (next) { if (!retryable(next.status)) throw next; }
+        }
+        if (!data) throw first;
+      }
       const candidate = data?.candidates?.[0];
       const text = (candidate?.content?.parts || []).filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
       if (!text) throw new Error(data?.promptFeedback?.blockReason || candidate?.finishReason === 'SAFETY' ? 'Google blocked this request with its safety filter. Try different text.' : 'Google returned an empty answer. Try again.');
-      return { text, model, cut: candidate?.finishReason === 'MAX_TOKENS' };
+      return { text, model: used, cut: candidate?.finishReason === 'MAX_TOKENS' };
     } finally { busy = false; }
   }
 
@@ -106,7 +120,7 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
     setModel(name) {
       const m = String(name ?? '');
       if (m && !/^[a-z0-9][a-z0-9._-]{1,80}$/.test(m)) throw new Error('That is not a valid model name.');
-      saveSettings({ model: m });
+      saveSettings({ model: m, auto: m === '' });
       return status();
     },
     models,
@@ -115,7 +129,7 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
       const list = await models();
       if (!list.length) throw new Error('No Gemini model is available for this key.');
       const { model } = settings();
-      if (!model || !list.some(m => m.name === model)) saveSettings({ model: pickModel(list.map(m => m.name)) });
+      if (!model || !list.some(m => m.name === model)) saveSettings({ model: pickModel(list.map(m => m.name)), auto: true });
       const r = await generate({ prompt: 'Reply with the single word OK.' });
       return { ok: true, model: r.model };
     },
@@ -126,4 +140,4 @@ function createGemini({ file, keyFile, safeStorage, fetch = globalThis.fetch, ti
   };
 }
 
-module.exports = { createGemini, pickModel, friendly, API, MAX_PROMPT };
+module.exports = { createGemini, pickModel, rankModels, friendly, API, MAX_PROMPT };
