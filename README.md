@@ -4,6 +4,9 @@ UniDesk is a Windows desktop app that helps university students organise their s
 
 It is **local-first**: your data stays on your own computer. There is no UniDesk account and no UniDesk server.
 
+**Website and download:** https://nisalya44.github.io/UniDesk_App/  
+**User guide (PDF):** https://nisalya44.github.io/UniDesk_App/UniDesk-User-Guide.pdf
+
 ## Getting started
 
 1. Install and open UniDesk (Windows).

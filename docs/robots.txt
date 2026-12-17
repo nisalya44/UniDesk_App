@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://nisalya44.github.io/UniDesk_App/sitemap.xml

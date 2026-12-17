@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Help and FAQ | UniDesk</title>
+<meta name="description" content="Answers to common questions about installing and using UniDesk, backing up your data, reminders, GPA and the optional AI assistant.">
+<meta name="theme-color" content="#0c0f20">
+<script>(function(){try{var t=localStorage.getItem('ud-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="icon" type="image/png" href="assets/logo.png">
+<link rel="stylesheet" href="assets/site.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="UniDesk">
+<meta property="og:title" content="Help and FAQ | UniDesk">
+<meta property="og:description" content="Answers to common questions about installing and using UniDesk, backing up your data, reminders, GPA and the optional AI assistant.">
+<meta property="og:image" content="https://nisalya44.github.io/UniDesk_App/assets/screens/dashboard.png">
+<meta property="og:url" content="https://nisalya44.github.io/UniDesk_App/help.html">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header"><div class="wrap bar">
+  <a class="brand" href="index.html"><img src="assets/logo.png" alt="" width="30" height="30">UniDesk</a>
+  <nav class="site-nav" id="site-nav" aria-label="Main"><a href="index.html">Home</a><a href="features.html">Features</a><a href="pdf-studio.html">PDF Studio</a><a href="guide.html">Guide</a><a href="download.html">Download</a><a href="help.html" aria-current="page">Help</a></nav>
+  <button class="icon-btn theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.3M12 19.2v2.3M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.3M19.2 12h2.3M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z"/></svg></button>
+  <a class="btn primary small nav-dl js-download" href="https://github.com/nisalya44/UniDesk_App/releases/latest">Download</a>
+  <button class="icon-btn menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="site-nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+</div></header>
+<main id="main">
+<div class="page-head"><div class="wrap"><h1>Help and FAQ</h1><p>Quick answers first. For the full walkthrough, open the <a href="guide.html">user guide</a>.</p></div></div>
+<div class="narrow" style="padding:10px 0 70px"><h2 style="margin:46px 0 14px;font-size:30px">Getting started</h2><details><summary>Is UniDesk really free?</summary><p>Yes. It is free to use and open source under the MIT license.</p></details><details><summary>Do I need an account?</summary><p>No. There is nothing to sign up for. Install it, open it and start adding your modules.</p></details><details><summary>Which computers does it run on?</summary><p>Windows 10 and 11, 64-bit. Mac and Linux are not supported yet.</p></details><details><summary>Why does Windows say “Windows protected your PC”?</summary><p>The installer is not code-signed yet, so SmartScreen warns about it. Choose More info, then Run anyway. UniDesk is open source, so you can read its code on GitHub.</p></details><details><summary>Why is the setup so small?</summary><p>The setup file is only a few hundred kilobytes. It downloads the app (about 115 MB) while it installs, which is why you need internet during installation.</p></details><h2 style="margin:46px 0 14px;font-size:30px">Your data</h2><details><summary>Where is my data stored?</summary><p>On your own computer, in your Windows user folder. There is no UniDesk server that receives it.</p></details><details><summary>How do I back it up?</summary><p>Open Settings › Data &amp; backup and choose Export. You can save everything or just the sections you pick. Backups can also go to your own Google Drive.</p></details><details><summary>How do I move to a new computer?</summary><p>Export a backup on the old computer, install UniDesk on the new one, then use Import backup.</p></details><details><summary>Does uninstalling delete my data?</summary><p>No. The uninstaller removes the app but keeps your workspace data, so reinstalling brings it back. Back up first if you want to be safe.</p></details><h2 style="margin:46px 0 14px;font-size:30px">Using UniDesk</h2><details><summary>Why did my reminder not ring?</summary><p>Alarms ring only while UniDesk is running. A minimised window is fine, but if you quit completely nothing can ring. Turn on Background mode in Settings › Preferences to keep it running in the tray.</p></details><details><summary>Why is my GPA empty?</summary><p>GPA needs module codes, result sheets, results set to Released, and a grading scale in Settings › General. See the Results chapter of the guide.</p></details><details><summary>Can I search a scanned PDF?</summary><p>Yes. Run OCR on the page first. After that you can select, search and read it aloud. OCR works offline.</p></details><details><summary>Where do my PDFs go?</summary><p>UniDesk keeps files in its own local database. PDFs open in PDF Studio. Word and PowerPoint files open in their usual apps.</p></details><h2 style="margin:46px 0 14px;font-size:30px">Optional extras</h2><details><summary>How do I use the AI assistant?</summary><p>Get a free Google Gemini API key, then paste it in Settings › Preferences › AI assistant and turn it on. Text is sent to Google only when you press an AI button.</p></details><details><summary>How do I connect Google Drive?</summary><p>Create a Google “Desktop app” OAuth sign-in file, add it in Settings › Data &amp; backup, then choose Connect. The guide has the steps.</p></details>
+ <div class="banner" style="margin-top:56px"><div><h3>Still stuck?</h3><p>Open an issue on GitHub. Tell us what you clicked and what happened, and add a screenshot if you can.</p></div><a class="btn primary" href="https://github.com/nisalya44/UniDesk_App/issues">Report a problem</a></div>
+ <p><a href="UniDesk-User-Guide.pdf" download>Download the guide as a PDF</a></p></div>
+</main>
+<footer class="site-footer"><div class="wrap">
+  <div class="fgrid">
+    <div><a class="brand" href="index.html" style="margin:0 0 10px"><img src="assets/logo.png" alt="" width="30" height="30">UniDesk</a>
+      <p>A free Windows desktop app that keeps your degree, your deadlines and your PDFs in one place.</p></div>
+    <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="pdf-studio.html">PDF Studio</a></li><li><a href="download.html">Download</a></li></ul></div>
+    <div><h4>Learn</h4><ul><li><a href="guide.html">User guide</a></li><li><a href="UniDesk-User-Guide.pdf">Guide as PDF</a></li><li><a href="help.html">Help and FAQ</a></li></ul></div>
+    <div><h4>Project</h4><ul><li><a href="https://github.com/nisalya44/UniDesk_App">Source on GitHub</a></li><li><a href="https://github.com/nisalya44/UniDesk_App/releases">All releases</a></li><li><a href="https://github.com/nisalya44/UniDesk_App/issues">Report a bug</a></li><li><a href="privacy.html">Privacy policy</a></li></ul></div>
+  </div>
+  <div class="copy-line"><span>© 2026 UniDesk. Released under the MIT license.</span><span>Your data stays on your computer.</span></div>
+</div></footer>
+<dialog id="zoom" aria-label="Screenshot preview"><img alt=""></dialog>
+<script src="assets/site.js" defer></script>
+</body>
+</html>
