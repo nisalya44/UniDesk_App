@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>UniDesk</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}body{overflow:hidden;background:#0b0d14}</style></head>
-<body><iframe src="/unidesk/workspace.html" title="UniDesk" allow="fullscreen"></iframe><script>
+<body><iframe src="/unidesk/workspace.html" title="UniDesk" allow="fullscreen"></iframe><script type="module" src="/unidesk/sync-drive-android.js"></script><script>
 const frame = document.querySelector('iframe');
 window.addEventListener('message', event => {
   if (event.source === frame.contentWindow && event.data?.type === 'unidesk-auth') alert('UniDesk data is stored on this phone.');

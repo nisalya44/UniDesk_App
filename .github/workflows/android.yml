@@ -31,12 +31,28 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - run: npm ci
         env: { ELECTRON_SKIP_BINARY_DOWNLOAD: '1' }
+      # Sync between devices needs Google sign-in. The OAuth client id is public (not a secret): set it once as a
+      # repository VARIABLE named ANDROID_GOOGLE_CLIENT_ID. Without it the APK still works, it just cannot sync.
+      - name: Google sign-in for sync
+        env:
+          CLIENT_ID: ${{ vars.ANDROID_GOOGLE_CLIENT_ID }}
+        run: |
+          if [ -z "$CLIENT_ID" ]; then
+            echo "::warning::ANDROID_GOOGLE_CLIENT_ID is not set, so this APK cannot sync between devices."
+          elif [[ "$CLIENT_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            printf '{"client_id":"%s"}' "$CLIENT_ID" > public/unidesk/android-client.json
+          else
+            echo "::error::ANDROID_GOOGLE_CLIENT_ID has unexpected characters."; exit 1
+          fi
       - run: npx cap add android && npx cap sync android
       - name: UniDesk icon and reminder permission
         run: |
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           cp -r android-res/. android/app/src/main/res/
           sed -i 's#</manifest>#<uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
+          # Google sign-in for sync returns to the app through com.nisalya.unidesk:/oauth2redirect
+          sed -i '0,/<\/activity>/s#</activity>#<intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="com.nisalya.unidesk" /></intent-filter>\n</activity>#' android/app/src/main/AndroidManifest.xml
+          grep -q 'android:scheme="com.nisalya.unidesk"' android/app/src/main/AndroidManifest.xml
 
       # Android only lets an app update when the new versionCode is not lower than the installed one.
       # Capacitor always generates versionCode 1, so use the run number and the version from package.json.

@@ -8,6 +8,15 @@ const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const FILES = 'https://www.googleapis.com/drive/v3/files';
 
+const SYNC = 'unidesk-sync';
+// Only the two kinds of file sync writes, with only the properties sync reads back.
+function syncMeta(meta) {
+  const p = meta?.props || {};
+  const ok = /^(state\.json|blob-[\w-]+)$/.test(meta?.name || '') && p.app === SYNC && (p.kind === 'state' || (p.kind === 'blob' && /^[\w-]+$/.test(p.bid || '') && /^[0-9a-f]{64}$/.test(p.sha || '')));
+  if (!ok) throw new Error('Invalid sync file.');
+  return { name: meta.name, appProperties: Object.fromEntries(['app', 'kind', 'bid', 'sha'].filter(k => p[k] !== undefined).map(k => [k, p[k]])) };
+}
+
 function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalThis.fetch, timeout = 180000 }) {
   let access = null, connecting = false;
   const BAD_CLIENT = 'That file is not a Google sign-in file of type "Desktop app". In Google Cloud Console open APIs & Services > Credentials, create an OAuth client ID of type "Desktop app", then download its JSON.';
@@ -112,6 +121,31 @@ function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalT
     async list() {
       const q = new URLSearchParams({ q: "appProperties has { key='app' and value='unidesk' } and trashed=false", orderBy: 'createdTime desc', pageSize: '20', fields: 'files(id,name,size,createdTime)' });
       return (await (await api(`${FILES}?${q}`)).json()).files;
+    },
+    // ---- Sync between devices. Same sign-in and the same drive.file scope; the page decides what to copy.
+    async syncFiles() {
+      const out = []; let pageToken;
+      do {
+        const q = new URLSearchParams({ q: `appProperties has { key='app' and value='${SYNC}' } and trashed=false`, pageSize: '1000', fields: 'nextPageToken,files(id,name,size,createdTime,modifiedTime,version,appProperties)', ...(pageToken ? { pageToken } : {}) });
+        const body = await (await api(`${FILES}?${q}`)).json();
+        out.push(...body.files); pageToken = body.nextPageToken;
+      } while (pageToken);
+      return out;
+    },
+    async syncUpload(meta, bytes, id) {
+      const m = syncMeta(meta);
+      if (id != null && !/^[\w-]+$/.test(id)) throw new Error('Invalid file id.');
+      const json = { 'Content-Type': 'application/json' };
+      const start = id
+        ? await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=resumable`, { method: 'PATCH', headers: json, body: JSON.stringify({ appProperties: m.appProperties }) })
+        : await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', { method: 'POST', headers: json, body: JSON.stringify(m) });
+      const result = await (await api(start.headers.get('location'), { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes })).json();
+      return { id: result.id };
+    },
+    async syncRemove(id) {
+      if (!/^[\w-]+$/.test(id)) throw new Error('Invalid file id.');
+      await api(`${FILES}/${id}`, { method: 'DELETE' });
+      return true;
     },
     async download(id) {
       if (!/^[\w-]+$/.test(id)) throw new Error('Invalid file id.');

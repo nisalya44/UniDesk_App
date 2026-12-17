@@ -11,6 +11,7 @@ import { CAL_TYPES, calendarEntries, weekDates, hourRows } from './calendar-rule
 import { CATEGORIES, FILTERS, todoItems, filterTodos, sortTodos, todoProgress, isOverdue, toggleAssignment } from './todo-rules.js';
 import { SECTIONS, SECTION_IDS, pickSections, selectRecords, countItems, availableSections, mergeSections } from './backup-sections.js';
 import * as auto from './auto-backup.js';
+import { initSync } from './sync-glue.js';   // sync between devices through the person's own Google Drive
 // v8: exam timetable + reminders. Pure logic lives in these files (see the comment at the top of each).
 import { readPdfDocument, readPdfLines, renderPdfPages } from './pdf-reader.js';                                 // PDF -> text + positions + day bars (bundled pdf.js, works offline)
 import { parseTimetableDocument } from './timetable-parser.js';                   // PDF content -> exam entries (table mode or line mode)
@@ -50,7 +51,8 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
   let examTab = 'Results';   // v8: open tab of the Exams page ('Results' | 'Timetable'); saved with the workspace view
   let page='overview', currentModuleId=null, moduleTab='Overview', assignmentFilter='All', noteQuery='', fileFilter='All', selectedMonth=new Date(), selectedCalendarDate=todayISO(), sidebarOpen=false;
   let openedYears=new Set(['1']), openedSemesters=new Set(['1-1','1-2']);
-  const save=()=>{try{undoCapture();}catch(e){console.warn('Undo tracking skipped',e);}try{if(!cloudUser)localStorage.setItem(STORAGE_KEY,JSON.stringify(state));window.parent.postMessage({type:'unidesk-save',data:state},location.origin);}catch(e){toast('Browser storage is full. Export your data or remove some large records.','error');}};
+  let syncGlue=null;   // set up further down; save() must not touch it before then
+  const save=()=>{try{undoCapture();}catch(e){console.warn('Undo tracking skipped',e);}try{if(!cloudUser)localStorage.setItem(STORAGE_KEY,JSON.stringify(state));window.parent.postMessage({type:'unidesk-save',data:state},location.origin);try{syncGlue&&syncGlue.touch();}catch{}}catch(e){toast('Browser storage is full. Export your data or remove some large records.','error');}};
   const fmtDate=(date,options={day:'numeric',month:'short',year:'numeric'})=>date?new Date(`${date}T00:00:00`).toLocaleDateString('en-US',options):'—';
   const moduleById=id=>state.modules.find(m=>m.id===id);
   const moduleName=id=>moduleById(id)?.name||'Unassigned module';
@@ -251,7 +253,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-calendar-date]').forEach(b=>b.onclick=()=>{selectedCalendarDate=b.dataset.calendarDate;render();});
     if($('#profileForm'))$('#profileForm').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);state.profile={...state.profile,...Object.fromEntries(fd.entries())};save();render();notifyActivity('profile','Profile saved',actClip(state.profile.name),{key:'profile-save'});};
     $$('[data-theme]').forEach(b=>b.onclick=()=>setTheme(b.dataset.theme));
-    if($('#exportData'))$('#exportData').onclick=()=>exportData();bindDrive();bindAuto();
+    if($('#exportData'))$('#exportData').onclick=()=>exportData();bindDrive();bindAuto();syncGlue&&syncGlue.bind();
     if($('#importData'))$('#importData').onclick=()=>$('#importInput').click();
     if($('#importInput'))$('#importInput').onchange=importData;
     if($('#saveGradeScale'))$('#saveGradeScale').onclick=()=>{const raw=$('#gradeScaleInput').value.trim();const next={};if(raw){for(const part of raw.split(',')){const [grade,points]=part.split('=').map(x=>x.trim());if(!grade||points===undefined||!Number.isFinite(Number(points))||Number(points)<0){toast('Use entries like A=4.0, B+=3.3.','error');return;}next[grade]=Number(points);}}state.settings.gradeScale=next;save();render();notifyActivity('settings','Grading scale saved','',{key:'grade-scale'});};
@@ -488,6 +490,31 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       });
     }catch(error){box.innerHTML=`<span class="form-help">${esc(error.message)}</span><div class="setting-actions"><button class="button button-quiet" id="driveReset">Reset Google setup</button></div>`;$('#driveReset').onclick=async()=>{await driveApi.disconnect();bindDrive();};}
   }
+
+  // ---- Sync between devices. Rules: sync-engine.js / sync.js / sync-policy.js. Screens and timer: sync-glue.js.
+  async function applySynced({state:next,marks,removeIds}){
+    const incoming={...next};delete incoming.welcomePending;   // joined an existing workspace: no welcome screen
+    const merged={...initialState(),...incoming,profile:{...initialState().profile,...incoming.profile},settings:{...initialState().settings,...incoming.settings}};
+    await replaceLocalBackup(merged,[],removeIds.filter(id=>!undoHoldBlob(id)));   // files a step may still need for Undo are kept
+    state=merged;
+    try{replacePdfData(localStorage,marks);}catch(e){console.warn('Synced PDF marks could not be saved',e);}
+    save();applyAppearance();applySidebar();await loadBgImage();render();
+  }
+  syncGlue=initSync({
+    $,esc,showModal,closeModal,toast,backupResult,driveApi,
+    when:t=>when(t),
+    capture:()=>captureWorkspace(),
+    collectMarks:()=>collectPdfData(localStorage),
+    allBlobs:()=>allLocalBlobs(),
+    getBlob:id=>getBlob(id),putBlob:(id,blob)=>putBlob(id,blob),
+    applyMerged:applySynced,
+    isBusy:()=>{
+      const m=$('#modalRoot')?.firstElementChild,a=document.activeElement;
+      const modal=!!m&&!m.hasAttribute('data-sync-progress');   // sync's own progress box does not count
+      return modal||!!document.querySelector('.pv')||/^(INPUT|TEXTAREA|SELECT)$/.test(a?.tagName||'')||!!a?.isContentEditable;
+    },
+    inCloudMode:()=>!!cloudUser,
+  });
 
   // ---- automatic backups (rules in auto-backup.js). Settings stay on this PC, outside backups.
   const AUTO_KEY='unidesk-auto-backup';
@@ -912,6 +939,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
       const arch=state.modules.filter(m=>m.archived);
       body=`<div class="st-grid"><section class="st-card"><h3>Export your workspace</h3><p>Save a full backup (default), or choose only the sections you want to include.</p><div class="setting-actions"><button class="button button-primary" id="exportData">↓ Export data backup</button></div></section>
       <section class="st-card"><h3>Restore a backup</h3><p>Restore everything, or pick what to replace and keep the rest. Export your current workspace first.</p><div class="setting-actions"><button class="button button-secondary" id="importData">↑ Import backup</button><input type="file" id="importInput" accept=".unidesk,.zip,.json,application/zip,application/json" hidden></div></section>
+      <section class="st-card wide"><h3>Sync between devices</h3><p>Keep UniDesk the same on your PC and your phone. Everything goes through your own Google Drive, and UniDesk can only see the files it created. UniDesk always asks before moving data, unless you choose automatic sync.</p><div id="syncBox"></div></section>
       <section class="st-card wide"><h3>Google Drive backup</h3><p>Manual backup and restore. UniDesk can only see the files it uploaded. Sign-in data is encrypted by Windows; backup files are not password-protected.</p><div id="driveBox"></div></section>
       <section class="st-card wide"><h3>Automatic backup</h3><p>Full backups on your schedule, only inside your time window. UniDesk must be open. Old backups stay in Drive until you delete them.</p><div id="autoBox"></div></section>
       <section class="st-card"><h3>Archived modules</h3><p>Restore a module to bring it back into the academic year and semester navigation.</p>${arch.length?arch.map(m=>`<div class="list-row"><div class="list-main"><strong>${esc(m.name)}</strong><small>${yearPath(m.year,m.semester)}</small></div><button class="button button-quiet" data-unarchive-module="${m.id}">Restore</button></div>`).join(''):'<span class="form-help">No archived modules.</span>'}</section>
@@ -2854,6 +2882,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     $$('[data-close-modal]').forEach(b=>b.onclick=()=>{done();closeModal();});
   }
   maybeWelcome();
+  syncGlue.start();
   // Pinned PDFs: offered on start and whenever the PDF viewer is closed.
   const offerPinned=(auto=false)=>showPinned(document,{storage:localStorage,files:()=>state.files,getBlob:id=>getBlob(id),openPdf:async(blob,name,ref)=>(await import('./viewer/viewer.js')).openPdf(blob,name,ref),auto});
   setTimeout(()=>offerPinned(getPf().restoreAuto===true),900);document.addEventListener('pv-closed',()=>setTimeout(()=>offerPinned(false),0));
