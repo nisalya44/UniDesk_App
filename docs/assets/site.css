@@ -120,6 +120,7 @@ code{background:var(--bg2);border-radius:5px;padding:1px 6px}
 .split{display:grid;grid-template-columns:1fr 1.15fr;gap:52px;align-items:center}
 .split.flip .copy{order:2}
 @media(max-width:900px){.split{grid-template-columns:1fr;gap:26px}.split.flip .copy{order:0}}
+.split>*{min-width:0}
 ul.plain{list-style:none;margin:0 0 1.2em;padding:0}
 ul.plain li{padding:7px 0 7px 24px;position:relative;color:var(--soft)}
 ul.plain li::before{content:"";position:absolute;left:2px;top:17px;width:9px;height:9px;border-radius:2px;background:var(--accent);transform:rotate(45deg)}

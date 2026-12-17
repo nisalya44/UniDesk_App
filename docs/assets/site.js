@@ -65,6 +65,18 @@
     .then(function (r) { if (!r.ok) throw new Error('lookup failed'); return r.json(); })
     .then(function (list) {
       list = list.filter(function (r) { return !r.draft; });
+      function has(r, re) { return (r.assets || []).some(function (a) { return re.test(a.name); }); }
+
+      /* Android: the release that carries the APK (tag android-latest). It is kept out of every Windows lookup below. */
+      var apkRel = list.filter(function (r) { return has(r, /\.apk$/i); })[0];
+      var apk = apkRel && apkRel.assets.filter(function (a) { return /\.apk$/i.test(a.name); })[0];
+      if (apk) {
+        document.querySelectorAll('.js-apk').forEach(function (a) { a.href = apk.browser_download_url; });
+        document.querySelectorAll('.js-apk-meta').forEach(function (m) { m.textContent = 'Android 6.0 or newer. The APK is ' + fmtSize(apk.size) + ', last built ' + fmtDate(apkRel.published_at) + '.'; });
+      }
+
+      /* Windows: the newest stable release that has the setup file, so an Android release can never take its place. */
+      list = list.filter(function (r) { return has(r, /\.exe$/i); });
       var rel = list.filter(function (r) { return !r.prerelease; })[0] || list[0];
       if (!rel) return;
       var asset = (rel.assets || []).filter(function (a) { return /setup.*\.exe$/i.test(a.name); })[0];

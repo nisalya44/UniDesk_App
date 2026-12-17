@@ -1,8 +1,28 @@
 name: Android APK
-on: [push, workflow_dispatch]
+
+# Builds a signed RELEASE APK with the same key every time, so an installed app can update in place.
+# Pushes to main also publish it to a GitHub Release (tag: android-latest).
+# That release is created with --latest=false, so "releases/latest" keeps pointing at the Windows setup.
+on:
+  push:
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+# One run at a time, so two runs never fight over the android-latest release.
+concurrency:
+  group: android-apk
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      # The key lives in the ANDROID_KEYSTORE secret (base64). These two are the values you gave me.
+      KEY_ALIAS: androiddebugkey
+      KEY_PASS: android
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,13 +37,72 @@ jobs:
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           cp -r android-res/. android/app/src/main/res/
           sed -i 's#</manifest>#<uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
-      - name: Use my signing key
-        run: mkdir -p ~/.android && echo "$KEY" | base64 -d > ~/.android/debug.keystore
-        env:
-          KEY: ${{ secrets.ANDROID_KEYSTORE }}
-      - run: chmod +x gradlew && ./gradlew assembleDebug
+
+      # Android only lets an app update when the new versionCode is not lower than the installed one.
+      # Capacitor always generates versionCode 1, so use the run number and the version from package.json.
+      - name: Set app version
+        run: |
+          VERSION=$(jq -r .version package.json)
+          sed -i -E "s/versionCode [0-9]+/versionCode ${GITHUB_RUN_NUMBER}/; s/versionName \"[^\"]*\"/versionName \"${VERSION}\"/" android/app/build.gradle
+          grep -q "versionCode ${GITHUB_RUN_NUMBER}\$" android/app/build.gradle
+          grep -q "versionName \"${VERSION}\"\$" android/app/build.gradle
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build release APK (unsigned)
+        run: chmod +x gradlew && ./gradlew assembleRelease
         working-directory: android
+
+      - name: Sign with my key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          # Optional. Add a repository variable named ANDROID_CERT_SHA256 to make the build fail if the key ever changes.
+          PINNED_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          # Never fall back to a freshly generated key: that would stop installed apps from updating.
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::The ANDROID_KEYSTORE secret is empty or missing. Refusing to build with a different key."; exit 1; fi
+          KS="$RUNNER_TEMP/unidesk.keystore"
+          echo "$KEYSTORE_B64" | base64 -d > "$KS"
+          keytool -list -keystore "$KS" -storepass "$KEY_PASS" -alias "$KEY_ALIAS" > /dev/null \
+            || { echo "::error::Could not open alias $KEY_ALIAS in the keystore with the password given."; exit 1; }
+
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          mkdir -p dist-android
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEY_PASS --key-pass env:KEY_PASS \
+            --out dist-android/UniDesk-Android.apk "$RUNNER_TEMP/aligned.apk"
+          rm -f "$KS"
+
+          "$BT/apksigner" verify --verbose dist-android/UniDesk-Android.apk
+          SHA=$("$BT/apksigner" verify --print-certs dist-android/UniDesk-Android.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "Signing certificate SHA-256: $SHA"
+          {
+            echo "### UniDesk Android $VERSION (build $GITHUB_RUN_NUMBER)"
+            echo "Signing certificate SHA-256: \`$SHA\`"
+            echo "Compare this with the installed app. If it differs, the app cannot update and must be uninstalled first."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${PINNED_SHA256:-}" ]; then
+            WANT=$(echo "$PINNED_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')
+            [ "$WANT" = "$SHA" ] || { echo "::error::Signing key changed. Expected $WANT but got $SHA."; exit 1; }
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: UniDesk-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: dist-android/UniDesk-Android.apk
+
+      # Only main publishes. The release uses its own tag (android-latest) and is NOT marked "latest",
+      # so the Windows download on the website and on GitHub is not touched.
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --cleanup-tag --yes || true
+          gh release create android-latest dist-android/UniDesk-Android.apk \
+            --target "$GITHUB_SHA" \
+            --title "UniDesk for Android v${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Signed Android APK for UniDesk ${VERSION}. Install it by opening the file on your phone and allowing installs from unknown sources when asked. Same signing key as earlier builds, so installing over the top keeps your data. Not available on Android: Google Drive backup and the AI assistant (desktop only). Windows users: use the latest v-tagged release instead." \
+            --latest=false

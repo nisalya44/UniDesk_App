@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Download | UniDesk</title>
-<meta name="description" content="Download the free UniDesk setup for Windows 10 and 11. A small installer, no account and no admin rights needed.">
+<meta name="description" content="Download UniDesk free for Windows 10 and 11, or as an Android APK. No account needed.">
 <meta name="theme-color" content="#0c0f20">
 <script>(function(){try{var t=localStorage.getItem('ud-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){}})()</script>
 <link rel="icon" type="image/png" href="assets/logo.png">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="UniDesk">
 <meta property="og:title" content="Download | UniDesk">
-<meta property="og:description" content="Download the free UniDesk setup for Windows 10 and 11. A small installer, no account and no admin rights needed.">
+<meta property="og:description" content="Download UniDesk free for Windows 10 and 11, or as an Android APK. No account needed.">
 <meta property="og:image" content="https://nisalya44.github.io/UniDesk_App/assets/screens/dashboard.png">
 <meta property="og:url" content="https://nisalya44.github.io/UniDesk_App/download.html">
 </head>
@@ -26,7 +26,7 @@
   <button class="icon-btn menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="site-nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
 </div></header>
 <main id="main">
-<div class="page-head"><div class="wrap"><h1>Download UniDesk</h1><p>Free for Windows. One small setup file, no account and no extra software.</p></div></div>
+<div class="page-head"><div class="wrap"><h1>Download UniDesk</h1><p>Free for Windows, with a lighter <a href="#android">Android app</a> for your phone. No account and no extra software.</p></div></div>
 <section class="section"><div class="wrap split" style="align-items:start">
  <div><h2>Get the setup</h2>
   <div class="cta" style="margin:18px 0 10px"><a class="btn primary big js-download" href="https://github.com/nisalya44/UniDesk_App/releases/latest"><span class="js-label">Download for Windows</span></a></div>
@@ -45,6 +45,35 @@
    <li><div><strong>Open UniDesk</strong><span>Use the desktop or Start menu shortcut. A welcome window asks for your name.</span></div></li>
   </ol></div>
 </div></section>
+
+<section class="section tint" id="android"><div class="wrap split" style="align-items:start">
+ <div><h2>UniDesk for Android</h2>
+  <p>Your modules, assignments, timetable, exams, GPA and notes on your phone. It is installed from an APK file, not from the Play Store.</p>
+  <div class="cta" style="margin:18px 0 10px"><a class="btn primary big js-apk" href="https://github.com/nisalya44/UniDesk_App/releases/download/android-latest/UniDesk-Android.apk">Download for Android (APK)</a></div>
+  <p class="fine js-apk-meta" style="margin-top:6px">Android 6.0 or newer.</p>
+  <div class="tablewrap req"><table><tbody>
+   <tr><th scope="row">System</th><td>Android 6.0 or newer</td></tr>
+   <tr><th scope="row">Installed from</th><td>This page or the GitHub releases page, not the Play Store</td></tr>
+   <tr><th scope="row">Your data</th><td>Stays on your phone</td></tr>
+   <tr><th scope="row">Price</th><td>Free, with an MIT license</td></tr>
+  </tbody></table></div></div>
+ <div><h2>How to install</h2>
+  <ol class="steps">
+   <li><div><strong>Download the APK</strong><span>Open this page on your phone and tap the button. If your browser warns about the file, choose Keep.</span></div></li>
+   <li><div><strong>Allow unknown sources</strong><span>Android will ask whether to let your browser or Files app install unknown apps. Allow it for that one app. You can turn it off again afterwards.</span></div></li>
+   <li><div><strong>Open the file and tap Install</strong><span>If Google Play Protect shows a warning, choose More details, then Install anyway.</span></div></li>
+  </ol>
+  <p class="fine">To update, download the newest APK and install it over the old one. Your data stays, because every build is signed with the same key.</p></div>
+</div></section>
+
+<section class="section"><div class="narrow"><h2>What is different on Android</h2>
+ <div class="callout warn"><b class="lab">Good to know</b><p>The Android app is a smaller version of UniDesk. These parts of the Windows app are not available on your phone.</p></div>
+ <ul class="plain">
+  <li><strong>No Google Drive backup.</strong> Backing up to Google Drive, restoring from it and automatic backups work in the Windows app only. UniDesk itself has no cloud backup on Android, and uninstalling the app removes its data.</li>
+  <li><strong>No AI assistant.</strong> The Gemini-powered AI tools in the PDF viewer are Windows only.</li>
+  <li><strong>Unknown sources install.</strong> The app is not in the Play Store, so you have to allow installs from unknown sources, as described above. Only install the APK from this website or from the official <a href="https://github.com/nisalya44/UniDesk_App/releases">GitHub releases</a>.</li>
+  <li><strong>Reminders use phone notifications.</strong> Allow notifications for UniDesk in your phone settings so alerts can reach you.</li>
+ </ul></div></section>
 
 <section class="section tint"><div class="narrow"><h2>Seeing “Windows protected your PC”?</h2>
  <p>This blue Windows SmartScreen message appears for apps that are new or not yet code-signed. UniDesk is open source, so you can <a href="https://github.com/nisalya44/UniDesk_App">read its code on GitHub</a>. To continue, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
@@ -67,12 +96,12 @@
 <footer class="site-footer"><div class="wrap">
   <div class="fgrid">
     <div><a class="brand" href="index.html" style="margin:0 0 10px"><img src="assets/logo.png" alt="" width="30" height="30">UniDesk</a>
-      <p>A free Windows desktop app that keeps your degree, your deadlines and your PDFs in one place.</p></div>
+      <p>A free Windows desktop app, with a smaller Android version, that keeps your degree, your deadlines and your PDFs in one place.</p></div>
     <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="pdf-studio.html">PDF Studio</a></li><li><a href="download.html">Download</a></li></ul></div>
     <div><h4>Learn</h4><ul><li><a href="guide.html">User guide</a></li><li><a href="UniDesk-User-Guide.pdf">Guide as PDF</a></li><li><a href="help.html">Help and FAQ</a></li></ul></div>
     <div><h4>Project</h4><ul><li><a href="https://github.com/nisalya44/UniDesk_App">Source on GitHub</a></li><li><a href="https://github.com/nisalya44/UniDesk_App/releases">All releases</a></li><li><a href="https://github.com/nisalya44/UniDesk_App/issues">Report a bug</a></li><li><a href="privacy.html">Privacy policy</a></li></ul></div>
   </div>
-  <div class="copy-line"><span>© 2026 UniDesk. Released under the MIT license.</span><span>Your data stays on your computer.</span></div>
+  <div class="copy-line"><span>© 2026 UniDesk. Released under the MIT license.</span><span>Your data stays on your device.</span></div>
 </div></footer>
 <dialog id="zoom" aria-label="Screenshot preview"><img alt=""></dialog>
 <script src="assets/site.js" defer></script>
