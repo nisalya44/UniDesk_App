@@ -5,5 +5,11 @@
   "android": {
     "adjustMarginsForEdgeToEdge": "force",
     "backgroundColor": "#0b0d14"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_unidesk",
+      "iconColor": "#6c8cff"
+    }
   }
 }

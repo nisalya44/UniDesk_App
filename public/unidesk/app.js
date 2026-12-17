@@ -2557,7 +2557,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     if (c('[data-snd-remove]')) { removeAlarmSound(); return; }
     if (c('[data-snd-drop]') || (c('[data-sound-drop]') && !e.target.closest('input'))) { e.preventDefault(); $('#alarmSoundInput').click(); return; }
     if (c('[data-act-test]')) { const a = getActivityCfg(); if (!a.inApp && !a.desktop) { toast('Turn on in-app or Windows notifications first.', 'error'); return; } notifyActivity('settings', 'Activity notifications are working', 'This is a test.', { force: true, test: true }); return; }
-    if (c('[data-notif-test]')) { const ln = window.parent.Capacitor?.Plugins?.LocalNotifications; if (ln) { ln.requestPermissions().then(r => r.display === 'granted' ? ln.schedule({ notifications: [{ id: 1, title: 'UniDesk test notification', body: 'Phone notifications are working.' }] }) : toast('Allow UniDesk notifications in your phone settings.', 'error')); return; } fireAlert({ key: 'test-notif', title: 'UniDesk test notification', body: 'Desktop notifications are working.', kind: 'exam' }); return; }
+    if (c('[data-notif-test]')) { const ln = window.parent.Capacitor?.Plugins?.LocalNotifications; if (ln) { ln.requestPermissions().then(r => r.display === 'granted' ? ln.schedule({ notifications: [{ largeIcon: 'unidesk_large', id: 1, title: 'UniDesk test notification', body: 'Phone notifications are working.' }] }) : toast('Allow UniDesk notifications in your phone settings.', 'error')); return; } fireAlert({ key: 'test-notif', title: 'UniDesk test notification', body: 'Desktop notifications are working.', kind: 'exam' }); return; }
     if ((el = c('[data-exrem-lead]'))) { const R = getExamRem(); updateExamRem({ leads: { ...R.leads, [el.dataset.exremLead]: !R.leads[el.dataset.exremLead] } }); return; }
     if (c('[data-exlead-new]')) { openLeadForm(null); return; }
     if ((el = c('[data-exlead-edit]'))) { openLeadForm(el.dataset.exleadEdit); return; }
@@ -2659,7 +2659,7 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
         if (sig === last) return;
         const { notifications } = await LN.getPending();
         if (notifications.length) await LN.cancel({ notifications });
-        if (next.length) await LN.schedule({ notifications: next.map(n => ({ id: idOf(n.key), title: n.title, body: n.body, schedule: { at: new Date(n.at), allowWhileIdle: true } })) });
+        if (next.length) await LN.schedule({ notifications: next.map(n => ({ largeIcon: 'unidesk_large', id: idOf(n.key), title: n.title, body: n.body, schedule: { at: new Date(n.at), allowWhileIdle: true } })) });
         last = sig;
       } catch (e) { console.warn('Android reminders', e); }
       finally { busy = false; }
