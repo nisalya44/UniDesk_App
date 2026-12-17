@@ -73,7 +73,7 @@ export function createAndroidDrive({ cap, storage = localStorage, fetchImpl = (.
         const client_id = await clientId();
         const verifier = random(48), state = random(16);
         const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-        const query = new URLSearchParams({ client_id, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', state, code_challenge_method: 'S256', code_challenge: challenge });
+        const query = new URLSearchParams({ client_id, redirect_uri: REDIRECT, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'select_account consent', state, code_challenge_method: 'S256', code_challenge: challenge });
         const waiting = waitForRedirect(state);
         const url = `https://accounts.google.com/o/oauth2/v2/auth?${query}`;
         if (cap.Plugins.Browser?.open) await cap.Plugins.Browser.open({ url }); else window.open(url, '_system');
@@ -89,6 +89,12 @@ export function createAndroidDrive({ cap, storage = localStorage, fetchImpl = (.
       const { refresh } = read();
       if (refresh) await fetchImpl('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: refresh }) }).catch(() => {});
       access = null; storage.removeItem(KEY);
+    },
+
+    /** Which Google account this is, so the person can see where their data goes. */
+    async account() {
+      const user = (await (await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)')).json()).user || {};
+      return { email: String(user.emailAddress || ''), name: String(user.displayName || '') };
     },
 
     // The four things sync needs (same shape as the Windows bridge in preload.cjs).

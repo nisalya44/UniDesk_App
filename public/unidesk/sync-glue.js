@@ -16,7 +16,7 @@ export function initSync(d) {
     const android = window.parent.unideskSyncDrive;
     if (android) return android;
     const c = d.driveApi;
-    return c && { status: () => c.status(), connect: () => c.connect(), disconnect: () => c.disconnect(), setup: t => c.setup(t), files: () => c.syncFiles(), download: id => c.download(id), upload: (m, b, id) => c.syncUpload(m, b, id), remove: id => c.syncRemove(id) };
+    return c && { status: () => c.status(), connect: () => c.connect(), disconnect: () => c.disconnect(), setup: t => c.setup(t), files: () => c.syncFiles(), download: id => c.download(id), upload: (m, b, id) => c.syncUpload(m, b, id), remove: id => c.syncRemove(id), account: () => c.account() };
   };
 
   let applying = false;
@@ -130,6 +130,35 @@ export function initSync(d) {
   }
 
   const when = t => d.when(t);
+  let whoCache = null;   // { email, at }: the account name is looked up at most every 10 minutes
+  async function whoAmI(api) {
+    if (whoCache && Date.now() - whoCache.at < 600000) return whoCache.email;
+    const email = await Promise.resolve(api.account && api.account()).then(a => a?.email || '', () => '');
+    if (email) whoCache = { email, at: Date.now() };
+    return email;
+  }
+  const accountLine = email => `<p class="form-help">Google account: <strong>${email ? esc(email) : 'connected'}</strong> · <a href="#" id="syncSwitch">Use a different account</a></p>`;
+
+  /** Sign out of the current account and in to another one. This device keeps all its data. */
+  async function switchAccount(api, email) {
+    const shared = window.parent.unideskSyncDrive ? '' : '\n\nOn Windows this is the same sign-in as the Google Drive backup card, so backups will use the new account too.';
+    if (!window.confirm(`Use a different Google account for sync?${email ? `\n\nNow: ${email}` : ''}\n\n• Everything on this device stays.\n• What is already in the old account's Drive stays there (use "Delete cloud copy" first if you want it removed).\n• Your other devices keep using the old account until you switch them too.\n• You pick the new account next, and UniDesk asks before sending anything.${shared}`)) return;
+    try {
+      sync.disable(); whoCache = null;
+      store.set('last', null); store.set('snoozeUntil', 0); store.set('lastCheckAt', 0);
+      if ((await api.status()).builtin) await api.disconnect();   // forget the old sign-in (kept if that would also lose a hand-made client file)
+      toast('Finish signing in using your browser. Pick the account you want.');
+      await api.connect();
+      sync.enable();
+      await bind();
+      checkAndAsk({ manual: true, first: true });
+    } catch (error) {
+      await bind();
+      backupResult(false, 'Google Drive problem', `${error.message} Sync is off on this device until you connect again. Nothing on this device was lost.`);
+    }
+  }
+  function wireSwitch(api, email) { const a = $('#syncSwitch'); if (a) a.onclick = e => { e.preventDefault(); switchAccount(api, email); }; }
+
   async function bind() {
     const box = $('#syncBox'); if (!box) return;
     const api = drive();
@@ -146,8 +175,10 @@ export function initSync(d) {
         $('#syncConnect').onclick = async e => { e.target.disabled = true; try { toast('Finish signing in using your browser'); await api.connect(); await bind(); } catch (error) { backupResult(false, 'Google Drive problem', error.message); e.target.disabled = false; } };
         return;
       }
+      const email = await whoAmI(api);
       if (!store.get('enabled')) {
-        box.innerHTML = `<p class="form-help">Google Drive is connected. Turning sync on does not send anything yet. UniDesk first tells you how much data would move and waits for your yes.</p><div class="setting-actions">${btn('syncOn', 'Turn on sync', 'primary')}</div>`;
+        box.innerHTML = `${accountLine(email)}<p class="form-help">Google Drive is connected. Turning sync on does not send anything yet. UniDesk first tells you how much data would move and waits for your yes.</p><div class="setting-actions">${btn('syncOn', 'Turn on sync', 'primary')}</div>`;
+        wireSwitch(api, email);
         $('#syncOn').onclick = async () => { sync.enable(); store.set('mode', 'ask'); store.set('snoozeUntil', 0); await bind(); checkAndAsk({ manual: true, first: true }); };
         return;
       }
@@ -155,12 +186,13 @@ export function initSync(d) {
       const line = !last ? 'Not synced yet.' : last.ok ? `Last synced ${when(last.at)}.` : `Last try ${when(last.at)} failed: ${esc(last.error || '')}`;
       const snooze = store.get('snoozeUntil') || 0;
       const row = 'display:flex;gap:10px;align-items:flex-start;margin:10px 0;cursor:pointer';
-      box.innerHTML = `<p class="form-help">${line}${snooze > Date.now() ? (mode === 'ask' ? ` You chose Not now, so UniDesk asks again around ${when(snooze)}.` : ` You stopped the last sync, so automatic sync waits until around ${when(snooze)}. Press Sync now to go sooner.`) : ''}</p>
+      box.innerHTML = `${accountLine(email)}<p class="form-help">${line}${snooze > Date.now() ? (mode === 'ask' ? ` You chose Not now, so UniDesk asks again around ${when(snooze)}.` : ` You stopped the last sync, so automatic sync waits until around ${when(snooze)}. Press Sync now to go sooner.`) : ''}</p>
         <label style="${row}"><input type="radio" name="syncMode" value="ask" ${mode === 'ask' ? 'checked' : ''}><span><strong>Ask me first</strong><br><small>UniDesk shows how many MB are ready and waits for a yes. If you say Not now, it asks again after 10 hours, with anything new.</small></span></label>
         <label style="${row}"><input type="radio" name="syncMode" value="auto" ${mode === 'auto' ? 'checked' : ''}><span><strong>Sync automatically</strong><br><small>No questions. UniDesk must be open. Big files use your data plan.</small><br>
           <select id="syncEvery" class="select-small" ${mode === 'auto' ? '' : 'disabled'}>${SCHEDULES.map(([h, label]) => `<option value="${h}" ${h === every ? 'selected' : ''}>${label}</option>`).join('')}</select></span></label>
         <div class="setting-actions">${btn('syncNow', 'Sync now', 'primary')}${btn('syncOff', 'Turn off sync')}${btn('syncWipe', 'Delete cloud copy')}</div>
         <p class="form-help">Included: modules, assignments, notes, files, media, timetable, exams, planner, reminders, PDF marks and settings. Not included: the Results page data (it has its own backup) and screen-position settings of each device.</p>`;
+      wireSwitch(api, email);
       box.querySelectorAll('[name=syncMode]').forEach(r => { r.onchange = () => { store.set('mode', r.value); store.set('snoozeUntil', 0); bind(); if (r.value === 'auto') tick(); }; });
       $('#syncEvery').onchange = e => { store.set('everyHours', Number(e.target.value)); tick(); };
       $('#syncNow').onclick = () => checkAndAsk({ manual: true });

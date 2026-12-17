@@ -67,3 +67,22 @@ test('sync file calls: only sync-shaped files, paged listing, update vs create',
   }
   await assert.rejects(drive.syncRemove('../etc'), /Invalid file id/);
 });
+
+test('the connected account is looked up, and the sign-in always offers the account picker', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ud-')), 'drive.bin');
+  const flip = b => Buffer.from(b).map(x => x ^ 90);
+  const safeStorage = { isEncryptionAvailable: () => true, encryptString: s => flip(s), decryptString: b => flip(b).toString() };
+  let prompt, aboutUrl;
+  const fake = async (url) => {
+    const u = String(url);
+    if (u.includes('/drive/v3/about')) { aboutUrl = u; return { ok: true, json: async () => ({ user: { emailAddress: 'sam@example.com', displayName: 'Sam' } }) }; }
+    return { ok: true, json: async () => ({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, scope: 'https://www.googleapis.com/auth/drive.file' }) };
+  };
+  const openExternal = async url => { const q = new URL(url).searchParams; prompt = q.get('prompt'); await fetch(`${q.get('redirect_uri')}/?code=abc&state=${q.get('state')}`); };
+  const drive = createDrive({ file, safeStorage, openExternal, fetch: fake });
+  drive.setup('{"installed":{"client_id":"id","client_secret":"cs"}}');
+  await drive.connect();
+  assert.match(prompt, /select_account/);
+  assert.deepEqual(await drive.account(), { email: 'sam@example.com', name: 'Sam' });
+  assert.match(aboutUrl, /fields=user/);
+});

@@ -77,7 +77,7 @@ function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalT
       server.listen(0, '127.0.0.1', () => {
         redirect = `http://127.0.0.1:${server.address().port}`;
         timer = setTimeout(() => done(new Error('Google sign-in timed out.')), timeout);
-        const query = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', state, code_challenge_method: 'S256', code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url') });
+        const query = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'select_account consent', state, code_challenge_method: 'S256', code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url') });
         Promise.resolve(openExternal(`https://accounts.google.com/o/oauth2/v2/auth?${query}`)).catch(done);
       });
     });
@@ -121,6 +121,11 @@ function createDrive({ file, builtin, safeStorage, openExternal, fetch = globalT
     async list() {
       const q = new URLSearchParams({ q: "appProperties has { key='app' and value='unidesk' } and trashed=false", orderBy: 'createdTime desc', pageSize: '20', fields: 'files(id,name,size,createdTime)' });
       return (await (await api(`${FILES}?${q}`)).json()).files;
+    },
+    /** Which Google account this is, so the person can see where their data goes. Empty when Google does not say. */
+    async account() {
+      const user = (await (await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)')).json()).user || {};
+      return { email: String(user.emailAddress || ''), name: String(user.displayName || '') };
     },
     // ---- Sync between devices. Same sign-in and the same drive.file scope; the page decides what to copy.
     async syncFiles() {
