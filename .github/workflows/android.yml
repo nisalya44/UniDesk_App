@@ -12,6 +12,15 @@ jobs:
       - run: npm ci
         env: { ELECTRON_SKIP_BINARY_DOWNLOAD: '1' }
       - run: npx cap add android && npx cap sync android
+      - name: UniDesk icon and reminder permission
+        run: |
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          cp -r android-res/. android/app/src/main/res/
+          sed -i 's#</manifest>#<uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: unidesk-debug-keystore
       - run: chmod +x gradlew && ./gradlew assembleDebug
         working-directory: android
       - uses: actions/upload-artifact@v4

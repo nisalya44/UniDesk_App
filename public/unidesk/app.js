@@ -1,3 +1,4 @@
+import { occurrenceOn as alarmOn } from './alarm-rules.js';
 import { createBackup, readBackup, validateState } from './backup.js';
 import { collectPdfData, replacePdfData } from './viewer/study-backup.js';
 import { mountHeroFx } from './hero-fx.js';
@@ -2624,6 +2625,48 @@ import { completeLesson, lessonStatus, setLessonStatus, resetLesson, clearComple
     else if (page === 'exams' && now % 60000 < 15000) render();
   }
   setInterval(alertTick, 15000);
+  // --- Android: hand upcoming reminders to the system, so they ring even when the app is closed.
+  const LN = window.parent.Capacitor?.Plugins?.LocalNotifications;
+  if (LN) {
+    let last = '', ready = false, busy = false;
+    const idOf = key => { let h = 0; for (const c of key) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h) || 1; };
+    const syncAndroid = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (!ready) ready = (await LN.requestPermissions()).display === 'granted';
+        if (!ready) return;
+        const now = Date.now(), list = [];
+        const add = (key, at, title, body) => { if (at > now) list.push({ key, at, title, body: body || '' }); };
+        for (const a of state.alarms || []) {
+          for (let i = 0; i < 8; i++) {
+            const day = new Date(now); day.setDate(day.getDate() + i);
+            const at = alarmOn(a, day);
+            if (at !== null) add(`al:${a.id}:${at}`, at, a.title || a.label || 'UniDesk alarm', '');
+          }
+          const snooze = (state.settings.alarmSnooze || {})[a.id];
+          if (snooze) add(`sn:${a.id}`, snooze, a.title || a.label || 'UniDesk alarm', 'Snoozed');
+        }
+        const R = getExamRem();
+        if (R.enabled) for (const x of examPlanNow(R)) add(x.key, x.at, x.title, x.body);
+        cdItems().forEach(it => {
+          if (it.src === 'exam' && state.exams.some(x => x.id === it.id && x.source === 'timetable')) return;
+          const t = cdTarget(it).getTime();
+          for (const k of getRem().leads) if (k in REM_LEADS) add(`${scheduleKey(it)}|${k}`, t - REM_LEADS[k], it.title, k === '0' ? 'Now' : REM_LABEL.find(r => r[0] === k)[1].replace(' before', ' to go'));
+        });
+        const next = list.sort((a, b) => a.at - b.at).slice(0, 60);
+        const sig = JSON.stringify(next);
+        if (sig === last) return;
+        const { notifications } = await LN.getPending();
+        if (notifications.length) await LN.cancel({ notifications });
+        if (next.length) await LN.schedule({ notifications: next.map(n => ({ id: idOf(n.key), title: n.title, body: n.body, schedule: { at: new Date(n.at), allowWhileIdle: true } })) });
+        last = sig;
+      } catch (e) { console.warn('Android reminders', e); }
+      finally { busy = false; }
+    };
+    setTimeout(syncAndroid, 2000);
+    setInterval(syncAndroid, 10000);
+  }
   setTimeout(() => { syncTimetableExams(); alertTick(); }, 1200);   // also repairs links after restoring a backup
 
   // ---------- Back / forward history

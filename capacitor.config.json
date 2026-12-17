@@ -1,1 +1,9 @@
-{ "appId": "com.nisalya.unidesk", "appName": "UniDesk", "webDir": "public" }
+{
+  "appId": "com.nisalya.unidesk",
+  "appName": "UniDesk",
+  "webDir": "public",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "force",
+    "backgroundColor": "#0b0d14"
+  }
+}
