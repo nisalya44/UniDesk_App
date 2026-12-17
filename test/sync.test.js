@@ -226,3 +226,94 @@ test('only the "as soon as I change something" mode syncs by itself after an edi
   await new Promise(r => setTimeout(r, 20));
   assert.equal(cloud.raw.size, 0);                  // ask mode: nothing moved
 });
+
+// ---------- pause and cancel
+function threeFiles() {
+  const cloud = fakeDrive();
+  const laptop = device(cloud, S({ modules: [{ id: 'm1', code: 'ICT 1' }], files: [{ id: 'f1', name: 'a' }, { id: 'f2', name: 'b' }, { id: 'f3', name: 'c' }] }));
+  laptop.blobs.set('f1', file('one')); laptop.blobs.set('f2', file('two')); laptop.blobs.set('f3', file('three'));
+  return { cloud, laptop };
+}
+
+test('cancel stops between files, keeps what arrived, and the next sync finishes the job', async () => {
+  const { cloud, laptop } = threeFiles();
+  await laptop.sync.run();
+  const phone = device(cloud, S());
+  const real = cloud.api.download; let downloads = 0;
+  cloud.api.download = async id => { const bytes = await real(id); if (cloud.raw.get(id).name.startsWith('blob-') && ++downloads === 1) phone.sync.cancel(); return bytes; };
+  const result = await phone.sync.run();
+  cloud.api.download = real;
+  assert.equal(result.cancelled, true);
+  assert.equal(phone.blobs.size, 1);                  // the file already received stays
+  assert.equal(phone.state.files.length, 0);          // the workspace itself was not touched yet
+  assert.equal(phone.sync.status().last, null);       // a stopped sync is not recorded as a finished one
+  assert.equal(phone.sync.status().running, false);
+  const again = await phone.sync.run();               // later: carries on and completes
+  assert.equal(again.cancelled, undefined);
+  assert.equal(phone.state.files.length, 3);
+  assert.equal(phone.blobs.size, 3);
+});
+
+test('cancel while sending leaves Drive consistent: the file list is only written at the very end', async () => {
+  const { cloud, laptop } = threeFiles();
+  const real = cloud.api.upload; let sent = 0;
+  cloud.api.upload = async (meta, bytes, id) => { const r = await real(meta, bytes, id); if (meta.props.kind === 'blob' && ++sent === 1) laptop.sync.cancel(); return r; };
+  const result = await laptop.sync.run();
+  cloud.api.upload = real;
+  assert.equal(result.cancelled, true);
+  assert.equal([...cloud.raw.values()].some(f => f.appProperties.kind === 'state'), false);   // nobody can see a half-finished copy
+  await laptop.sync.run();
+  const phone = device(cloud, S());
+  await phone.sync.run();
+  assert.equal(phone.blobs.size, 3);
+});
+
+test('pause holds still until resumed, then carries on with the same sync', async () => {
+  const { cloud, laptop } = threeFiles();
+  await laptop.sync.run();
+  const phone = device(cloud, S());
+  const seen = [];
+  const real = cloud.api.download; let downloads = 0;
+  cloud.api.download = async id => { const bytes = await real(id); if (cloud.raw.get(id).name.startsWith('blob-') && ++downloads === 1) phone.sync.pause(); return bytes; };
+  const running = phone.sync.run();
+  await new Promise(r => setTimeout(r, 50));
+  const mid = phone.sync.status();
+  assert.equal(mid.running, true);
+  assert.equal(mid.progress.paused, true);
+  assert.equal(phone.blobs.size, 1);                  // stopped after the first file
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(phone.blobs.size, 1);                  // still nothing moves while paused
+  phone.sync.resume();
+  const result = await running;
+  cloud.api.download = real;
+  assert.equal(result.cancelled, undefined);
+  assert.equal(phone.blobs.size, 3);
+  assert.equal(phone.state.files.length, 3);
+});
+
+test('cancelling while paused ends the sync at once, and cancel with nothing running does nothing', async () => {
+  const { cloud, laptop } = threeFiles();
+  laptop.sync.cancel(); laptop.sync.pause(); laptop.sync.resume();    // no sync running: harmless
+  await laptop.sync.run();
+  const phone = device(cloud, S());
+  const real = cloud.api.download; let downloads = 0;
+  cloud.api.download = async id => { const bytes = await real(id); if (cloud.raw.get(id).name.startsWith('blob-') && ++downloads === 1) phone.sync.pause(); return bytes; };
+  const running = phone.sync.run();
+  await new Promise(r => setTimeout(r, 30));
+  phone.sync.cancel();
+  assert.equal((await running).cancelled, true);
+  cloud.api.download = real;
+  assert.equal(phone.sync.status().running, false);
+});
+
+test('progress reports which file and how many bytes', async () => {
+  const { cloud, laptop } = threeFiles();
+  const events = [];
+  laptop.sync = createSync({ drive: cloud.api, env: laptop.env, store: laptop.store, now: () => ++clock, onProgress: p => events.push(p) });
+  await laptop.sync.run();
+  const up = events.filter(e => e.phase === 'up');
+  assert.ok(up.length >= 3);
+  assert.equal(up.at(-1).totalFiles, 3);
+  assert.equal(events.at(-1).phase, 'finish');
+  assert.equal(events.at(-1).doneBytes, 'one'.length + 'two'.length + 'three'.length);
+});

@@ -9,11 +9,11 @@ export const SCHEDULES = [[0, 'As soon as I change something'], [1, 'Every hour'
 /** 'sync' = go ahead quietly, 'ask' = look for changes and ask, 'wait' = do nothing now. */
 export function nextAction({ enabled, mode = 'ask', everyHours = 0, lastRunAt = 0, lastCheckAt = 0, snoozeUntil = 0, now }) {
   if (!enabled) return 'wait';
+  if (now < snoozeUntil) return 'wait';   // "Not now" or a cancelled sync: quiet in both modes until it runs out
   if (mode === 'auto') {
     const gap = (everyHours || 0.08) * 3600 * 1000;   // "as soon as" still checks every few minutes
     return now - lastRunAt >= gap ? 'sync' : 'wait';
   }
-  if (now < snoozeUntil) return 'wait';
   return now - lastCheckAt >= CHECK_EVERY_MS ? 'ask' : 'wait';
 }
 

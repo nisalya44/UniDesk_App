@@ -15,8 +15,22 @@ async function sha256(bytes) {
 }
 const retryable = message => Object.assign(new Error(message), { retry: true });
 
-export function createSync({ drive, env, store, now = () => Date.now() }) {
+export function createSync({ drive, env, store, now = () => Date.now(), onProgress }) {
   let running = null, timer = null;
+  // Pause and cancel only take effect BETWEEN files, never in the middle of one, so nothing is left half-written.
+  let ctl = { paused: false, cancel: false, wake: null };
+  let prog = {};
+  const setProg = patch => { prog = { ...prog, ...patch }; try { onProgress && onProgress({ ...prog }); } catch { /* the screen is not allowed to break a sync */ } };
+  const cancelled = () => Object.assign(new Error('Sync stopped.'), { cancelled: true });
+  async function gate() {
+    for (;;) {
+      if (ctl.cancel) throw cancelled();
+      if (!ctl.paused) return;
+      setProg({ paused: true, pausing: false });
+      await new Promise(resolve => { ctl.wake = resolve; });
+      ctl.wake = null;
+    }
+  }
 
   async function localIndex(wanted, metas) {
     const cache = store.get('index') || {}, next = {}, out = {};
@@ -90,23 +104,36 @@ export function createSync({ drive, env, store, now = () => Date.now() }) {
       return { dry: true, adopted, changedLocal, changedRemote, downloadFiles: down.length, uploadFiles: up.length, downloadBytes: total(down), uploadBytes: total(up),
         pending: changedLocal || changedRemote || down.length > 0 || up.length > 0 };
     }
+    const size = id => idx[id]?.size || 0;
+    const totalFiles = down.length + up.length, totalBytes = [...down, ...up].reduce((n, id) => n + size(id), 0);
+    let doneFiles = 0, doneBytes = 0;
+    const step = (phase, id) => setProg({ phase, file: doneFiles + 1, totalFiles, doneBytes, totalBytes, current: id });
+    const finished = id => { doneFiles++; doneBytes += size(id); setProg({ file: doneFiles, doneBytes }); };
+    await gate();
     // 1. Bring in files other devices added.
     for (const id of down) {
+      await gate(); step('down', id);
       const bytes = await drive.download(remoteBlobs[id].id);
       if (await sha256(bytes) !== idx[id].sha) throw retryable(`A synced file arrived damaged (${id}). Trying again.`);
       await env.putBlob(id, new Blob([bytes], { type: idx[id].type || 'application/octet-stream' }));
+      finished(id);
     }
     // 2. Change this device only if nothing was edited while we were busy.
+    await gate();
     const edited = env.capture();
     if (!same(syncable(edited.state), syncable(local.state)) || !same(edited.marks, local.marks)) throw retryable('You changed something while syncing. Trying again.');
     if (changedLocal) await env.apply({ state: withLocalOnly(edited.state, merged), marks, removeIds: removeLocal });
 
     // 3. Send what is new here. Files first, then the list that points at them.
     for (const id of up) {
+      await gate(); step('up', id);
       const blob = await env.readBlob(id);
       if (!blob) continue;
       await drive.upload({ name: `blob-${id}`, props: { app: APP, kind: 'blob', bid: id, sha: idx[id].sha } }, new Uint8Array(await blob.arrayBuffer()), remoteBlobs[id]?.id);
+      finished(id);
     }
+    await gate();   // last place to stop: from here the short final write is always completed
+    setProg({ phase: 'finish' });
     if (changedRemote) {
       const latest = (await drive.files()).find(f => f.id === stateFile?.id);
       if (stateFile && latest?.version !== stateFile.version) throw retryable('Another device synced at the same moment. Trying again.');
@@ -128,6 +155,8 @@ export function createSync({ drive, env, store, now = () => Date.now() }) {
 
   async function run() {
     if (running) return running;
+    ctl = { paused: false, cancel: false, wake: null };
+    prog = { phase: 'prepare', file: 0, totalFiles: 0, doneBytes: 0, totalBytes: 0, paused: false, pausing: false, stopping: false };
     running = (async () => {
       try {
         let result;
@@ -138,6 +167,7 @@ export function createSync({ drive, env, store, now = () => Date.now() }) {
         store.set('last', { at: now(), ok: true, ...result });
         return result;
       } catch (error) {
+        if (error.cancelled) return { cancelled: true };   // the person stopped it: not a failure, and not counted as a finished sync
         if (error.busy) { store.set('last', { at: now(), ok: true, busy: true }); api.request(15000); return { busy: true }; }   // screen is in use: try again shortly
         store.set('last', { at: now(), ok: false, error: error.message });
         throw error;
@@ -156,7 +186,12 @@ export function createSync({ drive, env, store, now = () => Date.now() }) {
       timer = setTimeout(() => run().catch(() => {}), ms);
       timer?.unref?.();
     },
-    status: () => ({ enabled: !!store.get('enabled'), last: store.get('last') || null, running: !!running }),
+    /** Stops after the file being moved right now. Resume continues where it left off. */
+    pause() { if (!running || ctl.cancel) return; ctl.paused = true; setProg({ pausing: !prog.paused }); },
+    resume() { if (!running) return; ctl.paused = false; setProg({ paused: false, pausing: false }); ctl.wake?.(); },
+    /** Stops after the file being moved right now. Whatever already arrived is kept, and the next sync carries on from there. */
+    cancel() { if (!running) return; ctl.cancel = true; ctl.paused = false; setProg({ stopping: true, paused: false, pausing: false }); ctl.wake?.(); },
+    status: () => ({ enabled: !!store.get('enabled'), last: store.get('last') || null, running: !!running, progress: running ? { ...prog } : null }),
     enable() { store.set('enabled', true); },
     disable() { store.set('enabled', false); store.set('base', null); store.set('index', null); clearTimeout(timer); },
     /** Removes the synced copy from Drive. Files on this device are not touched. */

@@ -41,3 +41,9 @@ test('sizes read naturally and the box says what moves where', () => {
   assert.deepEqual(d.parts, ['5.0 MB to this device (1 file)', '2.0 MB to Google Drive (3 files)']);
   assert.equal(describePlan({ downloadBytes: 0, downloadFiles: 0, uploadBytes: 0, uploadFiles: 0 }).textOnly, true);
 });
+
+test('a stopped sync keeps automatic mode quiet too, until the wait is over', () => {
+  const base = { enabled: true, mode: 'auto', everyHours: 0, lastRunAt: 0, now: 1_000_000 };
+  assert.equal(nextAction({ ...base, snoozeUntil: 2_000_000 }), 'wait');
+  assert.equal(nextAction({ ...base, snoozeUntil: 500_000 }), 'sync');
+});

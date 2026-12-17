@@ -35,7 +35,29 @@ export function initSync(d) {
       },
     },
     store,
+    onProgress: p => paint(p),
   });
+
+  // Live text inside the "Syncing…" box. Only touches the box while it is open.
+  function paint(p) {
+    const root = $('#modalRoot'), box = root && root.querySelector('[data-sync-progress]');
+    if (!box) return;
+    const say = (sel, html) => { const el = box.querySelector(sel); if (el) el.innerHTML = html; };
+    const share = p.totalBytes ? p.doneBytes / p.totalBytes : (p.totalFiles ? (p.file || 0) / p.totalFiles : 0);
+    const bar = box.querySelector('#syncBar');
+    if (bar) bar.style.width = `${Math.max(3, Math.min(100, Math.round(share * 100)))}%`;
+    let line = 'Checking what changed…';
+    if (p.phase === 'down' || p.phase === 'up') line = `${p.phase === 'down' ? 'Receiving' : 'Sending'} file ${Math.min(p.file, p.totalFiles)} of ${p.totalFiles}${p.totalBytes >= 1024 ? ` · ${formatSize(p.doneBytes)} of ${formatSize(p.totalBytes)}` : ''}`;
+    else if (p.phase === 'finish') line = 'Finishing up…';
+    if (p.stopping) line = 'Stopping after the current file…';
+    else if (p.paused) line = `Paused. Nothing is sent or received until you continue.${p.totalBytes >= 1024 ? ` (${formatSize(p.doneBytes)} of ${formatSize(p.totalBytes)} done)` : ''}`;
+    else if (p.pausing) line = 'Pausing after the current file…';
+    say('#syncLine', esc(line));
+    const pause = box.querySelector('#syncPause');
+    if (pause) { pause.textContent = p.paused || p.pausing ? 'Continue' : 'Pause'; pause.disabled = !!p.stopping || p.phase === 'finish'; }
+    const cancel = box.querySelector('#syncCancel');
+    if (cancel) cancel.disabled = !!p.stopping || p.phase === 'finish';
+  }
 
   const enabled = () => !!store.get('enabled') && !d.inCloudMode();
   let asking = false;
@@ -58,10 +80,22 @@ export function initSync(d) {
   }
 
   async function runNow() {
-    showModal('<div class="modal bk-modal" data-sync-progress role="alertdialog" aria-modal="true"><div class="modal-head"><h2>Syncing…</h2></div><div class="modal-body"><p class="bk-intro">Please keep UniDesk open. This can take a while for big files.</p></div></div>');
+    showModal(`<div class="modal bk-modal" data-sync-progress role="alertdialog" aria-modal="true"><div class="modal-head"><h2>Syncing…</h2></div>
+      <div class="modal-body"><p class="bk-intro" id="syncLine">Checking what changed…</p>
+        <div style="height:8px;border-radius:99px;background:rgba(128,128,128,.25);overflow:hidden;margin:12px 0"><div id="syncBar" style="height:100%;width:3%;border-radius:99px;background:var(--accent,#4f8cff);transition:width .3s"></div></div>
+        <p class="form-help">Please keep UniDesk open. You can pause or stop any time. It always stops between files, so nothing is left half-copied.</p></div>
+      <div class="modal-foot"><button class="button button-quiet" id="syncCancel">Cancel</button><button class="button button-secondary" id="syncPause">Pause</button></div></div>`);
+    const root = $('#modalRoot');
+    $('#syncPause', root).onclick = () => { const s = sync.status().progress; (s && (s.paused || s.pausing)) ? sync.resume() : sync.pause(); };
+    $('#syncCancel', root).onclick = () => sync.cancel();
     try {
       const r = await sync.run();
       closeModal();
+      if (r?.cancelled) {
+        // Stopping counts like "Not now": nothing starts again by itself for 10 hours.
+        store.set('snoozeUntil', snoozeUntil(Date.now()));
+        return toast('Sync stopped. Nothing was lost, and you can sync again any time.');
+      }
       if (r?.busy) return toast('Sync will finish shortly');
       toast(r.downloaded || r.uploaded || r.changedLocal || r.changedRemote ? `Synced${r.downloaded ? ` · ${r.downloaded} file${r.downloaded === 1 ? '' : 's'} received` : ''}${r.uploaded ? ` · ${r.uploaded} sent` : ''}` : 'Everything is already in sync');
     } catch (error) {
@@ -121,7 +155,7 @@ export function initSync(d) {
       const line = !last ? 'Not synced yet.' : last.ok ? `Last synced ${when(last.at)}.` : `Last try ${when(last.at)} failed: ${esc(last.error || '')}`;
       const snooze = store.get('snoozeUntil') || 0;
       const row = 'display:flex;gap:10px;align-items:flex-start;margin:10px 0;cursor:pointer';
-      box.innerHTML = `<p class="form-help">${line}${mode === 'ask' && snooze > Date.now() ? ` You chose Not now, so UniDesk asks again around ${when(snooze)}.` : ''}</p>
+      box.innerHTML = `<p class="form-help">${line}${snooze > Date.now() ? (mode === 'ask' ? ` You chose Not now, so UniDesk asks again around ${when(snooze)}.` : ` You stopped the last sync, so automatic sync waits until around ${when(snooze)}. Press Sync now to go sooner.`) : ''}</p>
         <label style="${row}"><input type="radio" name="syncMode" value="ask" ${mode === 'ask' ? 'checked' : ''}><span><strong>Ask me first</strong><br><small>UniDesk shows how many MB are ready and waits for a yes. If you say Not now, it asks again after 10 hours, with anything new.</small></span></label>
         <label style="${row}"><input type="radio" name="syncMode" value="auto" ${mode === 'auto' ? 'checked' : ''}><span><strong>Sync automatically</strong><br><small>No questions. UniDesk must be open. Big files use your data plan.</small><br>
           <select id="syncEvery" class="select-small" ${mode === 'auto' ? '' : 'disabled'}>${SCHEDULES.map(([h, label]) => `<option value="${h}" ${h === every ? 'selected' : ''}>${label}</option>`).join('')}</select></span></label>
