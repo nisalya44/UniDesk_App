@@ -17,10 +17,10 @@ jobs:
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           cp -r android-res/. android/app/src/main/res/
           sed -i 's#</manifest>#<uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: unidesk-debug-keystore
+      - name: Use my signing key
+        run: mkdir -p ~/.android && echo "$KEY" | base64 -d > ~/.android/debug.keystore
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE }}
       - run: chmod +x gradlew && ./gradlew assembleDebug
         working-directory: android
       - uses: actions/upload-artifact@v4
