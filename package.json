@@ -18,6 +18,7 @@
     "url": "https://github.com/nisalya44/UniDesk_App.git"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "electron": "45.7.0",
     "electron-builder": "26.18.1"
   },
@@ -78,5 +79,10 @@
       "en-US"
     ],
     "compression": "maximum"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11"
   }
 }

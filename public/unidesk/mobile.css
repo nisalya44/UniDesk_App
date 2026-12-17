@@ -1,0 +1,8 @@
+/* Phone-only tweaks; desktop is unaffected. */
+@media (max-width:760px), (pointer:coarse) and (max-height:500px){
+  html{-webkit-text-size-adjust:100%}
+  body{overflow-x:hidden;-webkit-tap-highlight-color:transparent}
+  input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea{font-size:16px}
+  button,select,input:not([type=checkbox]):not([type=radio]):not([type=range]){min-height:40px}
+  table{display:block;max-width:100%;overflow-x:auto}
+}
